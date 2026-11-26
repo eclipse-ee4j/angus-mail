@@ -25,10 +25,12 @@ import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.Locale;
 import java.util.Properties;
+import java.util.Random;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 /**
  * Test NTLM type 3 message generation.
@@ -61,6 +63,34 @@ public class NtlmTest {
         byte[] type3 = type3(ntlm, NTLMSSP_NEGOTIATE_UNICODE
                 | NTLMSSP_NEGOTIATE_NTLM);
         assertEquals(24, readShort(type3, 20));
+    }
+
+    /**
+     * The client challenge is carried in the clear in the LMv2 and NTLMv2
+     * responses, so an observer must not be able to derive the next one from
+     * it.  Two 32 bit java.util.Random outputs are enough to recover its 48
+     * bit state with 2^16 tries, so the challenge must not come from there.
+     */
+    @Test
+    public void testClientChallengeIsNotLinearCongruential() {
+        byte[] control = new byte[8];
+        new Random().nextBytes(control);
+        assertTrue("state recovery no longer detects java.util.Random",
+                isJavaUtilRandomOutput(control));
+
+        /*
+         * One match in 2^16 is possible by chance, a linear congruential
+         * challenge matches every time.
+         */
+        for (int i = 0; i < 4; i++) {
+            Ntlm ntlm = newNtlm();
+            ntlm.generateType1Msg(0, true);
+            byte[] type3 = type3(ntlm, NTLMSSP_NEGOTIATE_UNICODE
+                    | NTLMSSP_NEGOTIATE_NTLM);
+            if (!isJavaUtilRandomOutput(clientChallenge(type3)))
+                return;
+        }
+        fail("client challenge comes from java.util.Random");
     }
 
     /**
@@ -114,6 +144,36 @@ public class NtlmTest {
         return log.contains(nt.toString());
     }
 
+    /**
+     * The NT response is a 16 byte HMAC followed by the blob, which holds
+     * the client challenge at offset 16.
+     */
+    private static byte[] clientChallenge(byte[] type3) {
+        byte[] challenge = new byte[8];
+        System.arraycopy(type3, readInt(type3, 24) + 32, challenge, 0, 8);
+        byte[] lm = new byte[8];
+        System.arraycopy(type3, readInt(type3, 16) + 16, lm, 0, 8);
+        assertTrue("LMv2 and NTLMv2 client challenge differ",
+                java.util.Arrays.equals(challenge, lm));
+        return challenge;
+    }
+
+    /**
+     * nextBytes writes two nextInt results little endian.  The first is the
+     * top 32 bits of the state after one step, so the remaining 16 bits can
+     * be guessed and checked against the second.
+     */
+    private static boolean isJavaUtilRandomOutput(byte[] b) {
+        long first = readInt(b, 0) & 0xffffffffL;
+        int second = readInt(b, 4);
+        for (int low = 0; low < (1 << 16); low++) {
+            long state = ((first << 16) | low) * 0x5deece66dL + 0xbL;
+            if ((int) ((state & ((1L << 48) - 1)) >>> 16) == second)
+                return true;
+        }
+        return false;
+    }
+
     private static Ntlm newNtlm() {
         return new Ntlm("DOMAIN", "client.example.com", "user", "password",
                 new MailLogger(NtlmTest.class, "DEBUG NTLM", false,
@@ -138,5 +198,9 @@ public class NtlmTest {
 
     private static int readShort(byte[] b, int off) {
         return (b[off] & 0xff) | ((b[off + 1] & 0xff) << 8);
+    }
+
+    private static int readInt(byte[] b, int off) {
+        return readShort(b, off) | (readShort(b, off + 2) << 16);
     }
 }
