@@ -115,22 +115,42 @@ public class QPDecoderStream extends FilterInputStream {
                     return c;
                 }
                 ba[1] = (byte) b;
-                try {
-                    return ASCIIUtility.parseInt(ba, 0, 2, 16);
-                } catch (NumberFormatException nex) {
-		    /*
-		    System.err.println(
-		     	"Illegal characters in QP encoded stream: " + 
-		     	ASCIIUtility.toString(ba, 0, 2)
-		    );
-		    */
-
+                int atom = decodeAtom(ba);
+                if (atom < 0) {
+                    // not an encoded atom, return the '=' literally and
+                    // reread the two bytes
                     ((PushbackInputStream) in).unread(ba);
                     return c;
                 }
+                return atom;
             }
         }
         return c;
+    }
+
+    /**
+     * Convert the two hex digits of an encoded atom into the byte they
+     * represent, or return -1 if they aren't both hex digits.
+     * ASCIIUtility.parseInt accepts a leading '-', which isn't a hex digit
+     * and would make an atom such as "=-1" decode to a negative value that
+     * read() returns as end of stream.
+     */
+    static int decodeAtom(byte[] ba) {
+        int hi = hexDigit(ba[0]);
+        int lo = hexDigit(ba[1]);
+        if (hi < 0 || lo < 0)
+            return -1;
+        return (hi << 4) | lo;
+    }
+
+    private static int hexDigit(byte b) {
+        if (b >= '0' && b <= '9')
+            return b - '0';
+        if (b >= 'A' && b <= 'F')
+            return b - 'A' + 10;
+        if (b >= 'a' && b <= 'f')
+            return b - 'a' + 10;
+        return -1;
     }
 
     /**
