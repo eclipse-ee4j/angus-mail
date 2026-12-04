@@ -35,10 +35,10 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.InvalidKeyException;
 import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
 import java.util.Base64;
 import java.util.Locale;
 import java.util.Properties;
-import java.util.Random;
 import java.util.logging.Level;
 
 
@@ -363,6 +363,23 @@ public class Ntlm {
         return result;
     }
 
+    /*
+     * Generate the 8 byte NTLMv2 client challenge.  It is sent in the clear
+     * in both responses of the type 3 message, so it has to be
+     * unpredictable.  SecureRandom can block while the system entropy
+     * source is initialized, so this has its own frame for profilers and
+     * logs how long it took.
+     */
+    private byte[] generateClientChallenge() {
+        byte[] nonce = new byte[8];
+        long start = System.nanoTime();
+        new SecureRandom().nextBytes(nonce);
+        if (logger.isLoggable(Level.FINE))
+            logger.fine("client challenge generated in "
+                    + ((System.nanoTime() - start) / 1000000L) + " ms");
+        return nonce;
+    }
+
     public String generateType3Msg(String type2msg) {
         try {
 
@@ -412,9 +429,7 @@ public class Ntlm {
                 // yes, create an NTLMv2 response
                 logger.fine("Using NTLMv2");
                 type3flags |= NTLMSSP_NEGOTIATE_EXTENDED_SESSIONSECURITY;
-                byte[] nonce = new byte[8];
-                // XXX - allow user to specify Random instance via properties?
-                (new Random()).nextBytes(nonce);
+                byte[] nonce = generateClientChallenge();
                 byte[] nthash = calcNTHash();
                 lmresponse = calcV2Response(nthash, nonce, challenge);
                 byte[] targetInfo = new byte[0];
