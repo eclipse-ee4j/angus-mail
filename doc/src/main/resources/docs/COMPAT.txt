@@ -5,6 +5,17 @@
 		    ------------------------------
 -- Unreleased --
 
+- Header lines can't carry a line break
+
+    A header line written by LineOutputStream.writeln may hold a CRLF
+    only as part of a fold, that is followed by a space or a horizontal
+    tab, the one form RFC 5322 allows inside a header field.  Any other
+    CR or LF now fails the write with an IOException, so
+    MimeMessage.writeTo and MimeBodyPart.writeTo report a header value
+    that would otherwise be written as more than one header line.
+    Folded values, including those InternetHeaders builds when it joins
+    continuation lines, are written unchanged.
+
 - MailHandler body content type
 
     The MIME type of the message body is guessed from the head of the
