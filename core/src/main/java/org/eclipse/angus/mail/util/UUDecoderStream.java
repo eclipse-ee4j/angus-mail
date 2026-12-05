@@ -181,7 +181,7 @@ public class UUDecoderStream extends FilterInputStream {
             if (line.regionMatches(false, 0, "begin", 0, 5)) {
                 try {
                     mode = Integer.parseInt(line.substring(6, 9));
-                } catch (NumberFormatException ex) {
+                } catch (NumberFormatException | IndexOutOfBoundsException ex) {
                     if (!ignoreErrors)
                         throw new DecodingException(
                                 "UUDecoder: Error in mode: " + ex.toString());
@@ -275,6 +275,17 @@ public class UUDecoderStream extends FilterInputStream {
                 }
                 gotEnd = true;
                 return false;
+            }
+
+            /*
+             * A uuencoded line carries at most buffer.length decoded bytes,
+             * so a larger count would write past the end of the buffer below.
+             */
+            if (count > buffer.length) {
+                if (!ignoreErrors)
+                    throw new DecodingException(
+                            "UUDecoder: Long buffer error");
+                continue;
             }
 
             int need = ((count * 8) + 5) / 6;
