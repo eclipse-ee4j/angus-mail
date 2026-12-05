@@ -116,7 +116,9 @@ public final class NioSocketFetcher {
         } catch (SocketTimeoutException ex) {
             throw ex;
         } catch (Exception ex) {
-            if (!fallbackAllowed || transportAttempted)
+            boolean wouldDropSSL = !useSSL &&
+                    selection.factory instanceof SSLSocketFactory;
+            if (!fallbackAllowed || transportAttempted || wouldDropSSL)
                 throw socketFactoryFailure(ex, "Using " + selection.description,
                         host, selection.port, connectionTimeout);
             resources = new TransportSocketResources();

@@ -22,6 +22,7 @@ import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLPeerUnverifiedException;
+import javax.net.ssl.SSLSocketFactory;
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.net.InetAddress;
@@ -46,6 +47,31 @@ import static org.junit.Assert.assertTrue;
 
 /** Checks the result contract shared by built-in and custom engine verifiers. */
 public class NioSocketFetcherTest {
+    @Test(timeout = 20000)
+    public void testSslFactoryFailureDoesNotRetryWithPlainSocket() throws Exception {
+        InetAddress loopback = InetAddress.getLoopbackAddress();
+        int invalidFactoryPort = 65536;
+        try (ServerSocket endpoint = new ServerSocket(0, 1, loopback)) {
+            Properties props = new Properties();
+            props.put("mail.smtp.socketFactory", SSLSocketFactory.getDefault());
+            props.setProperty("mail.smtp.socketFactory.port",
+                    Integer.toString(invalidFactoryPort));
+            props.setProperty("mail.smtp.connectiontimeout", "3000");
+
+            for (boolean useNio : new boolean[]{false, true}) {
+                String host = loopback.getHostAddress();
+                int port = endpoint.getLocalPort();
+                SocketConnectException failure = assertThrows(SocketConnectException.class, () -> {
+                    try (Socket ignored = useNio
+                            ? NioSocketFetcher.getSocket(host, port, props, "mail.smtp", false)
+                            : SocketFetcher.getSocket(host, port, props, "mail.smtp", false)) { }
+                });
+                assertEquals(invalidFactoryPort, failure.getPort());
+                assertTrue(failure.getException() instanceof IllegalArgumentException);
+            }
+        }
+    }
+
     @Test(timeout = 20000)
     public void testJvmSocksRouteIsPreserved() throws Exception {
         InetAddress loopback = InetAddress.getLoopbackAddress();
