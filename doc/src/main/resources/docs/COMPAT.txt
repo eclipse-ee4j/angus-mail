@@ -5,6 +5,14 @@
 		    ------------------------------
 -- Unreleased --
 
+- Resent-Bcc header not sent by the SMTP transport
+
+    The SMTP transport now leaves out the Resent-Bcc header when it writes
+    a message to the server, as it already does for Bcc.  An application
+    that resends a message and relies on Resent-Bcc reaching the server
+    has to pass those addresses to sendMessage instead.  The other Resent
+    fields are written as before.
+
 - MailHandler body content type
 
     The MIME type of the message body is guessed from the head of the
