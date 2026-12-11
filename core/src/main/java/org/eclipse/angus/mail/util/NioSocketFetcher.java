@@ -18,6 +18,7 @@
 
 package org.eclipse.angus.mail.util;
 
+import org.eclipse.angus.mail.util.SocketFetcher.SocketFactorySelection;
 import org.eclipse.angus.mail.util.SocketFetcher.TransportSocketResources;
 
 import javax.net.SocketFactory;
@@ -116,9 +117,7 @@ public final class NioSocketFetcher {
         } catch (SocketTimeoutException ex) {
             throw ex;
         } catch (Exception ex) {
-            boolean wouldDropSSL = !useSSL &&
-                    selection.factory instanceof SSLSocketFactory;
-            if (!fallbackAllowed || transportAttempted || wouldDropSSL)
+            if (!fallbackAllowed || transportAttempted || selection.wouldDropSSL(useSSL))
                 throw socketFactoryFailure(ex, "Using " + selection.description,
                         host, selection.port, connectionTimeout);
             resources = new TransportSocketResources();
@@ -161,69 +160,6 @@ public final class NioSocketFetcher {
         if (failure instanceof IOException)
             return (IOException) failure;
         return new SocketConnectException(description, failure, host, port, timeout);
-    }
-
-    /** Retains lookup context even when reflective factory construction fails. */
-    private static final class SocketFactorySelection {
-        private SocketFactory factory;
-        private String description = "unknown socket factory";
-        private String portProperty;
-        private int port = -1;
-
-        void selectForConnection(Properties props, String prefix, boolean useSSL)
-                throws ReflectiveOperationException {
-            if (useSSL) {
-                selectConfiguredFactory(props, prefix + ".ssl.socketFactory",
-                        "SSL socket factory");
-                portProperty = ".ssl.socketFactory.port";
-            }
-            if (factory == null) {
-                selectConfiguredFactory(props, prefix + ".socketFactory",
-                        "socket factory");
-                portProperty = ".socketFactory.port";
-            }
-        }
-
-        void selectPort(Properties props, String prefix, int requestedPort) {
-            if (factory != null)
-                port = PropUtil.getIntProperty(props, prefix + portProperty, -1);
-            if (port == -1)
-                port = requestedPort;
-        }
-
-        SSLSocketFactory selectForStartTLS(Properties props, String prefix)
-                throws ReflectiveOperationException, IOException {
-            selectConfiguredFactory(props, prefix + ".ssl.socketFactory",
-                    "SSL socket factory");
-            if (!(factory instanceof SSLSocketFactory))
-                selectConfiguredFactory(props, prefix + ".socketFactory",
-                        "socket factory");
-            if (!(factory instanceof SSLSocketFactory)) {
-                String trusted = props.getProperty(prefix + ".ssl.trust");
-                if (trusted != null) {
-                    factory = createTrustedSocketFactory(trusted);
-                    description = "mail SSL socket factory";
-                } else {
-                    factory = SSLSocketFactory.getDefault();
-                    description = "default SSL socket factory";
-                }
-            }
-            return (SSLSocketFactory) factory;
-        }
-
-        private void selectConfiguredFactory(Properties props, String key,
-                String label) throws ReflectiveOperationException {
-            Object candidate = props.get(key);
-            if (candidate instanceof SocketFactory) {
-                factory = (SocketFactory) candidate;
-                description = label + " instance " + factory;
-            }
-            if (factory == null) {
-                String factoryClass = props.getProperty(key + ".class");
-                factory = SocketFetcher.getSocketFactory(factoryClass);
-                description = label + " class " + factoryClass;
-            }
-        }
     }
 
     private static Socket openSocket(InetAddress localAddress, int localPort,
@@ -523,7 +459,7 @@ public final class NioSocketFetcher {
             logger.finer("startTLS host " + host + ", port " + port);
         SocketFactorySelection selection = new SocketFactorySelection();
         try {
-            SSLSocketFactory factory = selection.selectForStartTLS(props, prefix);
+            SSLSocketFactory factory = selectForStartTLS(selection, props, prefix);
             return upgradeToTls(socket, factory, host, port, props, prefix);
         } catch (Exception ex) {
             if (ex instanceof InvocationTargetException) {
@@ -539,6 +475,27 @@ public final class NioSocketFetcher {
             failure.initCause(ex);
             throw failure;
         }
+    }
+
+    private static SSLSocketFactory selectForStartTLS(SocketFactorySelection selection,
+            Properties props, String prefix)
+            throws ReflectiveOperationException, IOException {
+        selection.selectConfiguredFactory(props, prefix + ".ssl.socketFactory",
+                "SSL socket factory");
+        if (!(selection.factory instanceof SSLSocketFactory))
+            selection.selectConfiguredFactory(props, prefix + ".socketFactory",
+                    "socket factory");
+        if (!(selection.factory instanceof SSLSocketFactory)) {
+            String trusted = props.getProperty(prefix + ".ssl.trust");
+            if (trusted != null) {
+                selection.factory = createTrustedSocketFactory(trusted);
+                selection.description = "mail SSL socket factory";
+            } else {
+                selection.factory = SSLSocketFactory.getDefault();
+                selection.description = "default SSL socket factory";
+            }
+        }
+        return (SSLSocketFactory) selection.factory;
     }
 
     private static Socket upgradeToTls(Socket socket, SSLSocketFactory factory,

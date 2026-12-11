@@ -39,6 +39,7 @@ import java.nio.ByteBuffer;
 import java.nio.channels.CancelledKeyException;
 import java.nio.channels.ClosedChannelException;
 import java.nio.channels.SelectionKey;
+import java.nio.channels.Selector;
 import java.nio.channels.SocketChannel;
 import java.util.Properties;
 import java.util.concurrent.CountDownLatch;
@@ -486,6 +487,31 @@ public class DuplexSocketCompatibilityTest {
                 assertSame(original, failure.getCause());
                 capture.assertReported(original);
                 assertTrue(connection.socket.isClosed());
+            }
+        }
+    }
+
+    @Test(timeout = 10000)
+    public void testDelegatedTaskCompletionWakesIdleSelector() throws Exception {
+        try (Connection connection = new Connection()) {
+            TaskEngine engine = new TaskEngine();
+            connection.socket.startTLS(engine);
+            java.lang.reflect.Field field = DuplexSocket.class.getDeclaredField("selector");
+            field.setAccessible(true);
+            Selector selector = (Selector) field.get(connection.socket);
+            FutureTask<Integer> waiting = new FutureTask<>(selector::select);
+            Thread waiter = new Thread(waiting, "TLS selector test");
+            waiter.start();
+            try {
+                engine.task = () -> { };
+                java.lang.reflect.Method submit = DuplexSocket.class.getDeclaredMethod("submitDelegatedTasks");
+                submit.setAccessible(true);
+                submit.invoke(connection.socket);
+                // No I/O or polling timeout can wake this select.
+                assertEquals(0, waiting.get(3, TimeUnit.SECONDS).intValue());
+            } finally {
+                selector.wakeup();
+                waiter.join(3000);
             }
         }
     }

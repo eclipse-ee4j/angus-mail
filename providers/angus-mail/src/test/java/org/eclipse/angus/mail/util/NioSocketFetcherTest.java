@@ -16,6 +16,7 @@
 
 package org.eclipse.angus.mail.util;
 
+import org.eclipse.angus.mail.test.TestSocketFactory;
 import org.junit.Test;
 
 import javax.net.ssl.HostnameVerifier;
@@ -47,6 +48,32 @@ import static org.junit.Assert.assertTrue;
 
 /** Checks the result contract shared by built-in and custom engine verifiers. */
 public class NioSocketFetcherTest {
+    public abstract static class UnavailableTlsFactory extends SSLSocketFactory {
+        static final IllegalStateException FAILURE = new IllegalStateException("TLS provider unavailable");
+
+        public static SSLSocketFactory getDefault() {
+            throw FAILURE;
+        }
+    }
+
+    @Test
+    public void testTlsFactoryInitializationFailurePrecedesTransportCreation() {
+        Properties props = new Properties();
+        props.setProperty("mail.smtp.socketFactory.class", UnavailableTlsFactory.class.getName());
+        props.put("mail.smtp.socketFactory.transport", new TestSocketFactory() {
+            @Override
+            public Socket createSocket() {
+                throw new AssertionError("Transport created after TLS factory initialization failed");
+            }
+        });
+        for (boolean useNio : new boolean[]{false, true}) {
+            SocketConnectException failure = assertThrows(SocketConnectException.class,
+                    () -> SocketFetcher.getSocket("localhost", 25, props, "mail.smtp", false, useNio));
+            assertSame(UnavailableTlsFactory.FAILURE, failure.getException());
+            assertTrue(failure.getMessage().contains(UnavailableTlsFactory.class.getName()));
+        }
+    }
+
     @Test(timeout = 20000)
     public void testSslFactoryFailureDoesNotRetryWithPlainSocket() throws Exception {
         InetAddress loopback = InetAddress.getLoopbackAddress();

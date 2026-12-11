@@ -228,75 +228,28 @@ public class SocketFetcher {
         SocketFactory transportFactory = getTransportSocketFactory(props, prefix);
         TransportSocketResources resources = null;
         boolean transportAttempted = false;
-        boolean sslAttempted = false;
-
-        int sfPort = -1;
-        String sfErr = "unknown socket factory";
+        SocketFactorySelection selection = new SocketFactorySelection();
         int to = PropUtil.getIntProperty(props, prefix + ".timeout", -1);
         try {
-            /*
-             * If using SSL, first look for SSL-specific class name or
-             * factory instance.
-             */
-            SocketFactory sf = null;
-            String sfPortName = null;
-            if (useSSL) {
-                Object sfo = props.get(prefix + ".ssl.socketFactory");
-                if (sfo instanceof SocketFactory) {
-                    sf = (SocketFactory) sfo;
-                    sfErr = "SSL socket factory instance " + sf;
-                }
-                if (sf == null) {
-                    String sfClass =
-                            props.getProperty(prefix + ".ssl.socketFactory.class");
-                    sf = getSocketFactory(sfClass);
-                    sfErr = "SSL socket factory class " + sfClass;
-                }
-                sfPortName = ".ssl.socketFactory.port";
-            }
-
-            if (sf == null) {
-                Object sfo = props.get(prefix + ".socketFactory");
-                if (sfo instanceof SocketFactory) {
-                    sf = (SocketFactory) sfo;
-                    sfErr = "socket factory instance " + sf;
-                }
-                if (sf == null) {
-                    String sfClass =
-                            props.getProperty(prefix + ".socketFactory.class");
-                    sf = getSocketFactory(sfClass);
-                    sfErr = "socket factory class " + sfClass;
-                }
-                sfPortName = ".socketFactory.port";
-            }
-
-            // if we now have a socket factory, use it
-            if (sf != null || transportFactory != null) {
+            selection.selectForConnection(props, prefix, useSSL);
+            if (selection.factory != null || transportFactory != null) {
                 resources = new TransportSocketResources();
-                if (sf != null)
-                    sfPort = PropUtil.getIntProperty(props,
-                            prefix + sfPortName, -1);
-                // the fallback socket would not use SSL
-                sslAttempted = !useSSL && sf instanceof SSLSocketFactory;
-
-                // if port passed in via property isn't valid, use param
-                if (sfPort == -1)
-                    sfPort = port;
+                selection.selectPort(props, prefix, port);
                 if (transportFactory != null) {
                     transportAttempted = true;
                     socket = createSocketWithTransportFactory(localaddr, localport,
-                            host, sfPort, cto, to, props, prefix, sf, useSSL,
+                            host, selection.port, cto, to, props, prefix, selection.factory, useSSL,
                             transportFactory, resources);
                 } else {
                     socket = createSocket(localaddr, localport,
-                            host, sfPort, cto, to, props, prefix, sf, useSSL,
+                            host, selection.port, cto, to, props, prefix, selection.factory, useSSL,
                             resources);
                 }
             }
         } catch (SocketTimeoutException sex) {
             throw sex;
         } catch (Exception ex) {
-            if (!fb || transportAttempted || sslAttempted) {
+            if (!fb || transportAttempted || selection.wouldDropSSL(useSSL)) {
                 if (ex instanceof InvocationTargetException) {
                     Throwable t =
                             ((InvocationTargetException) ex).getTargetException();
@@ -305,8 +258,8 @@ public class SocketFetcher {
                 }
                 if (ex instanceof IOException)
                     throw (IOException) ex;
-                throw new SocketConnectException("Using " + sfErr, ex,
-                        host, sfPort, cto);
+                throw new SocketConnectException("Using " + selection.description, ex,
+                        host, selection.port, cto);
             }
         }
 
@@ -637,35 +590,90 @@ public class SocketFetcher {
                         sf == props.get(prefix + ".socketFactory"));
     }
 
+    /** Retains lookup context even when reflective factory construction fails. */
+    static final class SocketFactorySelection {
+        SocketFactory factory;
+        private boolean declaredSSL;
+        String description = "unknown socket factory";
+        private String portProperty;
+        int port = -1;
+
+        void selectForConnection(Properties props, String prefix, boolean useSSL)
+                throws ReflectiveOperationException {
+            if (useSSL) {
+                selectConfiguredFactory(props, prefix + ".ssl.socketFactory",
+                        "SSL socket factory");
+                portProperty = ".ssl.socketFactory.port";
+            }
+            if (factory == null) {
+                selectConfiguredFactory(props, prefix + ".socketFactory",
+                        "socket factory");
+                portProperty = ".socketFactory.port";
+            }
+        }
+
+        void selectPort(Properties props, String prefix, int requestedPort) {
+            if (factory != null)
+                port = PropUtil.getIntProperty(props, prefix + portProperty, -1);
+            if (port == -1)
+                port = requestedPort;
+        }
+
+        boolean wouldDropSSL(boolean useSSL) {
+            return !useSSL && (declaredSSL || factory instanceof SSLSocketFactory);
+        }
+
+        void selectConfiguredFactory(Properties props, String key,
+                String label) throws ReflectiveOperationException {
+            Object candidate = props.get(key);
+            if (candidate instanceof SocketFactory) {
+                factory = (SocketFactory) candidate;
+                description = label + " instance " + factory;
+            }
+            if (factory == null) {
+                String factoryClass = props.getProperty(key + ".class");
+                description = label + " class " + factoryClass;
+                Class<?> type = getSocketFactoryClass(factoryClass);
+                // getDefault() can fail after the class has already established that TLS is required.
+                declaredSSL = type != null && SSLSocketFactory.class.isAssignableFrom(type);
+                factory = instantiateSocketFactory(type);
+                if (declaredSSL && !(factory instanceof SSLSocketFactory))
+                    throw new ClassCastException(description + " did not return an SSLSocketFactory");
+            }
+        }
+    }
+
     /**
      * Return a socket factory of the specified class.
      */
-    static SocketFactory getSocketFactory(String sfClass)
+    private static SocketFactory getSocketFactory(String sfClass)
             throws ClassNotFoundException,
             NoSuchMethodException,
             IllegalAccessException,
             InvocationTargetException {
+        return instantiateSocketFactory(getSocketFactoryClass(sfClass));
+    }
+
+    private static Class<?> getSocketFactoryClass(String sfClass) throws ClassNotFoundException {
         if (sfClass == null || sfClass.length() == 0)
             return null;
 
-        // dynamically load the class
-
         ClassLoader cl = getContextClassLoader();
-        Class<?> clsSockFact = null;
         if (cl != null) {
             try {
-                clsSockFact = Class.forName(sfClass, false, cl);
+                return Class.forName(sfClass, false, cl);
             } catch (ClassNotFoundException cex) {
+                // Try the mail provider's loader next.
             }
         }
-        if (clsSockFact == null)
-            clsSockFact = Class.forName(sfClass);
-        // get & invoke the getDefault() method
-        Method mthGetDefault = clsSockFact.getMethod("getDefault"
-        );
-        SocketFactory sf = (SocketFactory)
-                mthGetDefault.invoke(new Object(), new Object[]{});
-        return sf;
+        return Class.forName(sfClass, false, SocketFetcher.class.getClassLoader());
+    }
+
+    private static SocketFactory instantiateSocketFactory(Class<?> type)
+            throws NoSuchMethodException, IllegalAccessException, InvocationTargetException {
+        if (type == null)
+            return null;
+        return (SocketFactory) type.getMethod("getDefault").invoke(null);
     }
 
     /**

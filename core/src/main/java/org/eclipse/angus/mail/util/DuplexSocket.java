@@ -525,8 +525,10 @@ public final class DuplexSocket extends Socket {
      * Reports failures on the worker even if aborted I/O never consumes its
      * Future. The sender still retrieves the original cause through get().
      */
-    private static void runDelegatedTasks(FutureTask<Void> completion) {
+    private void runDelegatedTasks(FutureTask<Void> completion) {
         completion.run();
+        // Publish completion before waking an owner waiting for channel I/O.
+        selector.wakeup();
         try {
             completion.get();
         } catch (InterruptedException ex) {
