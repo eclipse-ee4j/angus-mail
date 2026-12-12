@@ -355,8 +355,7 @@ public final class SocketFetcherTest {
      */
     @Test
     public void testSSLSocketFactoryClassNoPlainFallback() throws Exception {
-        assertThrows(MessagingException.class, () -> connectPlainServer(
-                "javax.net.ssl.SSLSocketFactory"));
+        connectPlainServer("javax.net.ssl.SSLSocketFactory", true);
     }
 
     /**
@@ -365,10 +364,10 @@ public final class SocketFetcherTest {
      */
     @Test
     public void testMissingSocketFactoryClassFallback() throws Exception {
-        connectPlainServer("org.eclipse.angus.mail.util.NoSuchSocketFactory");
+        connectPlainServer("org.eclipse.angus.mail.util.NoSuchSocketFactory", false);
     }
 
-    private void connectPlainServer(String factoryClass) throws Exception {
+    private void connectPlainServer(String factoryClass, boolean expectFailure) throws Exception {
         final Properties properties = new Properties();
         properties.setProperty("mail.imap.host", "localhost");
         properties.setProperty("mail.imap.socketFactory.class", factoryClass);
@@ -383,7 +382,11 @@ public final class SocketFetcherTest {
             final Session session = Session.getInstance(properties);
 
             try (Store store = session.getStore("imap")) {
-                store.connect("test", "test");
+                if (expectFailure)
+                    assertThrows(MessagingException.class, () -> store.connect("test", "test"));
+                else
+                    store.connect("test", "test");
+                assertEquals("Expected exactly one socket connection", 1, server.clientCount());
             }
         } finally {
             if (server != null) {
