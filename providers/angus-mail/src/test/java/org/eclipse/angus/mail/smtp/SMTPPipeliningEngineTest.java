@@ -17,7 +17,8 @@
 package org.eclipse.angus.mail.smtp;
 
 import jakarta.mail.MessagingException;
-import org.eclipse.angus.mail.util.DuplexSocket;
+import jakarta.mail.URLName;
+import org.eclipse.angus.mail.util.SocketFetcher;
 import org.junit.Test;
 
 import javax.net.ssl.SSLEngine;
@@ -62,6 +63,22 @@ import static org.junit.Assert.fail;
 
 /** Checks the engine hook and the deliberate legacy-factory fallback. */
 public class SMTPPipeliningEngineTest {
+    @Test(timeout = 20000)
+    public void testSuppliedEngineSocketIsAlreadySecure() throws Exception {
+        try (SMTPPipeliningTest.Exchange exchange = new SMTPPipeliningTest.Exchange(2, true, 3)) {
+            exchange.properties.setProperty("mail.smtp.starttls.required", "true");
+            exchange.transport = new SMTPTransport(exchange.session(), new URLName("smtp://localhost"));
+            SocketFetcher.Connection connection = SocketFetcher.Connection.open(
+                    "localhost", exchange.server.getPort(), exchange.properties, "mail.smtps", true, true);
+            try (Socket socket = connection.getSocket()) {
+                assertTrue(connection.isDuplex());
+                exchange.transport.connect(socket);
+                assertTrue(exchange.transport.isSSL());
+                exchange.transport.close();
+            }
+        }
+    }
+
     @Test(timeout = 30000)
     public void testFactoryPortOverrideIsTheEngineDestination() throws Exception {
         for (boolean implicit : new boolean[]{false, true}) {
@@ -217,7 +234,7 @@ public class SMTPPipeliningEngineTest {
                     exchange.send();
                     assertNotNull(worker.get());
                     assertNotSame(caller, worker.get());
-                    assertSame(DuplexSocket.class.getClassLoader(),
+                    assertSame(SocketFetcher.class.getClassLoader(),
                             worker.get().getContextClassLoader());
                     assertEquals(Math.min(Thread.NORM_PRIORITY,
                             worker.get().getThreadGroup().getMaxPriority()),
@@ -789,9 +806,10 @@ public class SMTPPipeliningEngineTest {
                 throws IOException {
             calls.incrementAndGet();
             // Android TLS factories look up the descriptor on this socket.
-            assertFalse(socket instanceof DuplexSocket);
-            if (socket.getChannel() != null)
+            if (socket.getChannel() != null) {
+                assertSame(socket, socket.getChannel().socket());
                 assertTrue(socket.getChannel().isBlocking());
+            }
             return delegate.createSocket(socket, host, port, close);
         }
 

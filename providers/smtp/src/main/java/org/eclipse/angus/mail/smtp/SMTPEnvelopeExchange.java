@@ -16,8 +16,8 @@
 
 package org.eclipse.angus.mail.smtp;
 
-import org.eclipse.angus.mail.util.DuplexSocket;
 import org.eclipse.angus.mail.util.LineInputStream;
+import org.eclipse.angus.mail.util.SocketFetcher;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -31,13 +31,13 @@ import java.util.ArrayDeque;
  * Only the sending thread calls this object, including its input callback.
  * Transport and subclass callbacks are deferred until a group is written.
  */
-final class SMTPEnvelopeExchange {
+final class SMTPEnvelopeExchange implements SocketFetcher.Connection.Input {
     static final int MAX_COMMANDS = 32;
     static final int MAX_COMMAND_BYTES = 32 * 1024;
     private static final int MAX_REPLY_BYTES = 1024 * 1024;
     private static final int MAX_QUEUED_REPLY_BYTES = 4 * 1024 * 1024;
 
-    private final DuplexSocket socket;
+    private final SocketFetcher.Connection connection;
     private final InputStream input;
     private final ArrayDeque<Reply> replies = new ArrayDeque<>(MAX_COMMANDS);
     private final ByteArrayOutputStream line = new ByteArrayOutputStream(128);
@@ -49,17 +49,17 @@ final class SMTPEnvelopeExchange {
     private int replyBytes;
     private int queuedBytes;
 
-    SMTPEnvelopeExchange(DuplexSocket socket, InputStream input) {
-        this.socket = socket;
+    SMTPEnvelopeExchange(SocketFetcher.Connection connection, InputStream input) {
+        this.connection = connection;
         this.input = input;
-        socket.setInputHandler(this::readAvailable);
+        connection.setInputHandler(this);
     }
 
     void reserve(int count) {
         if (count < 1 || count > MAX_COMMANDS || pending != 0 || !replies.isEmpty())
             throw new IllegalStateException("Invalid SMTP reply reservation");
         pending = count;
-        socket.setInputHandler(this::readAvailable);
+        connection.setInputHandler(this);
     }
 
     Reply take() throws IOException, InterruptedException {
@@ -67,7 +67,7 @@ final class SMTPEnvelopeExchange {
             if (failure != null)
                 throw failure;
             try {
-                socket.awaitInput(() -> !replies.isEmpty());
+                connection.awaitInput(this);
             } catch (IOException ex) {
                 fail(ex);
                 if (replies.isEmpty())
@@ -83,11 +83,13 @@ final class SMTPEnvelopeExchange {
         return failure;
     }
 
-    boolean hasReply() {
+    @Override
+    public boolean hasReply() {
         return !replies.isEmpty();
     }
 
-    private void readAvailable() throws IOException {
+    @Override
+    public void readAvailable() throws IOException {
         try {
             int ready;
             while ((ready = input.available()) > 0) {
@@ -143,13 +145,13 @@ final class SMTPEnvelopeExchange {
     private void fail(IOException ex) {
         if (failure == null)
             failure = ex;
-        socket.abort(ex);
+        connection.abort(ex);
     }
 
     void finish(boolean complete, Throwable cause) {
-        socket.setInputHandler(null);
+        connection.setInputHandler(null);
         if (!complete)
-            socket.abort(cause);
+            connection.abort(cause);
     }
 
     static final class Reply {

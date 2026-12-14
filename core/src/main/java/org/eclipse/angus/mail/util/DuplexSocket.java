@@ -56,9 +56,8 @@ import java.util.concurrent.TimeUnit;
  * owns I/O and the engine; delegated TLS tasks alone run on an owned worker.
  * In particular, a blocked write never prevents reading TLS control records.
  * Protocol consumers may drain replies during writes without another reader.
- * This internal utility is public for use by the separate provider modules.
  */
-public final class DuplexSocket extends Socket {
+final class DuplexSocket extends Socket {
     private static final ByteBuffer EMPTY = ByteBuffer.allocate(0);
     private static final int APPLICATION_HIGH_WATER = 8192;
     private static final int MIN_BUFFER_SIZE = 64 * 1024;
@@ -95,14 +94,14 @@ public final class DuplexSocket extends Socket {
 
     /** A caller-thread notification; read only bytes already available. */
     @FunctionalInterface
-    public interface InputHandler {
+    interface InputHandler {
         /** @exception IOException when protocol input is invalid */
         void available() throws IOException;
     }
 
     /** A caller-thread check for the protocol consumer's next result. */
     @FunctionalInterface
-    public interface InputCondition {
+    interface InputCondition {
         /** @return whether the consumer has its next result */
         boolean isComplete();
     }
@@ -159,7 +158,7 @@ public final class DuplexSocket extends Socket {
     }
 
     /** @return whether TLS has been established on this channel */
-    public boolean isSSL() {
+    boolean isSSL() {
         return tlsEstablished;
     }
 
@@ -174,7 +173,7 @@ public final class DuplexSocket extends Socket {
      *
      * @param handler the input handler, or null to detach it
      */
-    public void setInputHandler(InputHandler handler) {
+    void setInputHandler(InputHandler handler) {
         this.handler = handler;
         inputDeadline = handler == null ? Long.MAX_VALUE : deadline(readTimeout);
     }
@@ -187,7 +186,7 @@ public final class DuplexSocket extends Socket {
      * @param condition whether the consumer already has its result
      * @exception IOException for timeout, interruption, EOF or protocol failure
      */
-    public void awaitInput(InputCondition condition) throws IOException {
+    void awaitInput(InputCondition condition) throws IOException {
         enter();
         try {
             long deadline = deadline(socket.getSoTimeout());
@@ -666,7 +665,7 @@ public final class DuplexSocket extends Socket {
     }
 
     /** Aborts physical I/O, including when invoked by a cancelling thread. */
-    public void abort() {
+    void abort() {
         Throwable failure = closeResources(null);
         if (failure instanceof RuntimeException)
             throw (RuntimeException) failure;
@@ -681,7 +680,7 @@ public final class DuplexSocket extends Socket {
      *
      * @param failure the original I/O or protocol failure
      */
-    public void abort(Throwable failure) {
+    void abort(Throwable failure) {
         if (failure == null) {
             abort();
             return;

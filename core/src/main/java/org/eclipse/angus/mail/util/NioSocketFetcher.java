@@ -54,9 +54,8 @@ import java.util.logging.Level;
  * Creates connections only for the explicitly selected duplex SMTP backend.
  * Legacy socket setup remains in SocketFetcher. Custom factories retain their
  * transport and TLS configuration, including the sequential TLS handoff.
- * Public only for use by the separate provider modules.
  */
-public final class NioSocketFetcher {
+final class NioSocketFetcher {
     private static final MailLogger logger = new MailLogger(
             NioSocketFetcher.class, "socket", "DEBUG NioSocketFetcher",
             PropUtil.getBooleanSystemProperty("mail.socket.debug", false), System.out);
@@ -73,14 +72,9 @@ public final class NioSocketFetcher {
      * @param props connection properties
      * @param prefix property prefix
      * @param useSSL whether to establish implicit TLS
-     * @return the connected socket
+     * @return the established connection
      * @exception IOException for connection or TLS failure
      */
-    public static Socket getSocket(String host, int port, Properties props,
-                                   String prefix, boolean useSSL) throws IOException {
-        return getConnection(host, port, props, prefix, useSSL).getSocket();
-    }
-
     static SocketFetcher.Connection getConnection(String host, int port, Properties props,
             String prefix, boolean useSSL) throws IOException {
         if (logger.isLoggable(Level.FINER))
@@ -451,8 +445,8 @@ public final class NioSocketFetcher {
      * @return the wrapped Socket
      * @exception IOException    for I/O errors
      */
-    public static Socket startTLS(Socket socket, String host, Properties props,
-                                  String prefix) throws IOException {
+    static Socket startTLS(Socket socket, String host, Properties props,
+                           String prefix) throws IOException {
         int port = socket instanceof DuplexSocket ?
                 ((DuplexSocket) socket).getPeerPort() : socket.getPort();
         if (logger.isLoggable(Level.FINER))

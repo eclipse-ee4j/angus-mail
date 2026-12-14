@@ -167,10 +167,14 @@ public class SocketFetcher {
     public static Socket getSocket(String host, int port, Properties props,
                                    String prefix, boolean useSSL)
             throws IOException {
-        return getConnection(host, port, props, prefix, useSSL, false).getSocket();
+        return getConnection(host, port, props, prefix, useSSL).getSocket();
     }
 
-    /** The connected socket and the destination port selected for this attempt. */
+    /**
+     * Internal connection support for the separately packaged SMTP provider.
+     * The provider owns the socket, including after a STARTTLS upgrade.
+     * @hidden
+     */
     public static final class Connection {
         private final Socket socket;
         private final int tunnelPort;
@@ -178,6 +182,18 @@ public class SocketFetcher {
         Connection(Socket socket, int tunnelPort) {
             this.socket = socket;
             this.tunnelPort = tunnelPort;
+        }
+
+        /** Use an already connected socket without changing its I/O mode. */
+        public Connection(Socket socket) {
+            this(socket, -1);
+        }
+
+        public static Connection open(String host, int port, Properties props,
+                String prefix, boolean useSSL, boolean useEngine) throws IOException {
+            if (useEngine)
+                return NioSocketFetcher.getConnection(host, port, props, prefix, useSSL);
+            return getConnection(host, port, props, prefix, useSSL);
         }
 
         /** @return the connected socket */
@@ -189,23 +205,52 @@ public class SocketFetcher {
         public int getPort() {
             return tunnelPort >= 0 ? tunnelPort : socket.getPort();
         }
+
+        /** Upgrade the relay connection, not the physical proxy endpoint. */
+        public Connection startTLS(String host, Properties props, String prefix) throws IOException {
+            Socket secure = SocketFetcher.startTLS(socket, host, getPort(), props, prefix);
+            return secure == socket ? this : new Connection(secure, tunnelPort);
+        }
+
+        public boolean isDuplex() {
+            return socket instanceof DuplexSocket;
+        }
+
+        public boolean isSSL() {
+            return socket instanceof SSLSocket ||
+                    (isDuplex() && ((DuplexSocket) socket).isSSL());
+        }
+
+        /**
+         * The provider drains only available bytes, on the calling I/O thread.
+         * @hidden
+         */
+        public interface Input {
+            void readAvailable() throws IOException;
+            boolean hasReply();
+        }
+
+        private DuplexSocket duplex() {
+            if (!isDuplex())
+                throw new IllegalStateException("Connection does not support duplex I/O");
+            return (DuplexSocket) socket;
+        }
+
+        public void setInputHandler(Input input) {
+            duplex().setInputHandler(input == null ? null : input::readAvailable);
+        }
+
+        public void awaitInput(Input input) throws IOException {
+            duplex().awaitInput(input::hasReply);
+        }
+
+        public void abort(Throwable failure) {
+            duplex().abort(failure);
+        }
     }
 
-    /**
-     * Opens a connection and retains its logical destination for a later TLS upgrade.
-     * @param host destination host
-     * @param port requested destination port
-     * @param props connection properties
-     * @param prefix property prefix
-     * @param useSSL whether to establish implicit TLS
-     * @param useEngine whether to select duplex I/O
-     * @return the established connection
-     * @exception IOException for connection or TLS failure
-     */
-    public static Connection getConnection(String host, int port, Properties props,
-            String prefix, boolean useSSL, boolean useEngine) throws IOException {
-        if (useEngine)
-            return NioSocketFetcher.getConnection(host, port, props, prefix, useSSL);
+    private static Connection getConnection(String host, int port, Properties props,
+            String prefix, boolean useSSL) throws IOException {
         if (logger.isLoggable(Level.FINER))
             logger.finer("getSocket" + ", host " + host + ", port " + port +
                     ", prefix " + prefix + ", useSSL " + useSSL);
@@ -277,24 +322,6 @@ public class SocketFetcher {
         }
 
         return new Connection(socket, resources.tunnelPort);
-    }
-
-    /**
-     * Opens a connection, explicitly selecting the duplex backend when requested.
-     *
-     * @param host destination host
-     * @param port destination port
-     * @param props connection properties
-     * @param prefix property prefix
-     * @param useSSL whether to establish implicit TLS
-     * @param useEngine whether to select duplex I/O
-     * @return the connected socket
-     * @exception IOException for connection or TLS failure
-     */
-    public static Socket getSocket(String host, int port, Properties props,
-                                   String prefix, boolean useSSL,
-                                   boolean useEngine) throws IOException {
-        return getConnection(host, port, props, prefix, useSSL, useEngine).getSocket();
     }
 
     public static Socket getSocket(String host, int port, Properties props,
@@ -739,8 +766,8 @@ public class SocketFetcher {
      * @return the TLS socket
      * @exception IOException for TLS setup failure
      */
-    public static Socket startTLS(Socket socket, String host, int port, Properties props,
-                                  String prefix) throws IOException {
+    private static Socket startTLS(Socket socket, String host, int port, Properties props,
+                                   String prefix) throws IOException {
         if (socket instanceof DuplexSocket)
             return NioSocketFetcher.startTLS(socket, host, props, prefix);
         if (logger.isLoggable(Level.FINER))

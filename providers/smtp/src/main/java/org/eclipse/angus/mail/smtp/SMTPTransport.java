@@ -45,9 +45,7 @@ import org.eclipse.angus.mail.util.SocketConnectException;
 import org.eclipse.angus.mail.util.SocketFetcher;
 import org.eclipse.angus.mail.util.TraceInputStream;
 import org.eclipse.angus.mail.util.TraceOutputStream;
-import org.eclipse.angus.mail.util.DuplexSocket;
 
-import javax.net.ssl.SSLSocket;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.BufferedReader;
@@ -110,7 +108,6 @@ public class SMTPTransport extends Transport {
     private int defaultPort = 25;    // default SMTP port
     private boolean isSSL = false;    // use SSL?
     private String host;        // host we're connected to
-    private int serverPort;     // destination port for STARTTLS, including through CONNECT
 
     // Following fields valid only during the sendMessage method.
     private MimeMessage message;    // Message to be sent
@@ -351,7 +348,7 @@ public class SMTPTransport extends Transport {
      * @since JavaMail 1.3.3
      */
     public synchronized void connect(Socket socket) throws MessagingException {
-        serverSocket = socket;
+        setConnection(socket == null ? null : new SocketFetcher.Connection(socket));
         super.connect();
     }
 
@@ -595,9 +592,7 @@ public class SMTPTransport extends Transport {
     }
 
     private boolean isConnectionSecure() {
-        return serverSocket instanceof SSLSocket ||
-                (serverSocket instanceof DuplexSocket &&
-                        ((DuplexSocket) serverSocket).isSSL());
+        return connection != null && connection.isSSL();
     }
 
     /**
@@ -1491,7 +1486,7 @@ public class SMTPTransport extends Transport {
         } catch (IOException ioex) {        // shouldn't happen
             throw new MessagingException("Server Close Failed", ioex);
         } finally {
-            serverSocket = null;
+            setConnection(null);
             serverOutput = null;
             serverInput = null;
             lineInputStream = null;
@@ -1724,9 +1719,15 @@ public class SMTPTransport extends Transport {
     private BufferedInputStream serverInput;
     private LineInputStream lineInputStream;
     private OutputStream serverOutput;
+    private SocketFetcher.Connection connection;
     private Socket serverSocket;
     private TraceInputStream traceInput;
     private TraceOutputStream traceOutput;
+
+    private void setConnection(SocketFetcher.Connection connection) {
+        this.connection = connection;
+        serverSocket = connection == null ? null : connection.getSocket();
+    }
 
     /////// smtp protocol //////
 
@@ -2055,8 +2056,7 @@ public class SMTPTransport extends Transport {
             EnvelopeState state = new EnvelopeState(from, senderCommand);
             boolean complete = false;
             pipelinedEnvelope = this;
-            exchange = new SMTPEnvelopeExchange(
-                    (DuplexSocket) serverSocket, serverInput);
+            exchange = new SMTPEnvelopeExchange(connection, serverInput);
             try {
                 sendEnvelopeCommands(state, notify);
                 complete = true;
@@ -2660,7 +2660,7 @@ public class SMTPTransport extends Transport {
 
     private boolean canPipelineEnvelope() {
         return pipelining && supportsExtension("PIPELINING") &&
-                isPipeliningCompatible() && serverSocket instanceof DuplexSocket;
+                isPipeliningCompatible() && connection != null && connection.isDuplex();
     }
 
     /**
@@ -3037,8 +3037,7 @@ public class SMTPTransport extends Transport {
         extMap = null;
         // it worked, now switch the socket into TLS mode
         try {
-            serverSocket = SocketFetcher.startTLS(serverSocket, host, serverPort,
-                    session.getProperties(), "mail." + name);
+            setConnection(connection.startTLS(host, session.getProperties(), "mail." + name));
             initStreams();
         } catch (IOException ioex) {
             closeConnection();
@@ -3062,11 +3061,9 @@ public class SMTPTransport extends Transport {
         try {
             Properties props = session.getProperties();
 
-            SocketFetcher.Connection connection = SocketFetcher.getConnection(host, port,
-                    props, "mail." + name, isSSL, pipelining && isPipeliningCompatible());
-            serverSocket = connection.getSocket();
+            setConnection(SocketFetcher.Connection.open(host, port,
+                    props, "mail." + name, isSSL, pipelining && isPipeliningCompatible()));
             port = connection.getPort();
-            serverPort = port;
             this.host = host;
 
             initStreams();
@@ -3089,7 +3086,7 @@ public class SMTPTransport extends Transport {
                         logger.log(Level.FINE, "QUIT failed", e);
                 } finally {
                     serverSocket.close();
-                    serverSocket = null;
+                    setConnection(null);
                     serverOutput = null;
                     serverInput = null;
                     lineInputStream = null;
@@ -3126,7 +3123,6 @@ public class SMTPTransport extends Transport {
         host = "UNKNOWN";
         try {
             port = serverSocket.getPort();
-            serverPort = port;
             host = serverSocket.getInetAddress().getHostName();
             if (logger.isLoggable(Level.FINE))
                 logger.fine("starting protocol to host \"" +
@@ -3151,7 +3147,7 @@ public class SMTPTransport extends Transport {
                         logger.log(Level.FINE, "QUIT failed", e);
                 } finally {
                     serverSocket.close();
-                    serverSocket = null;
+                    setConnection(null);
                     serverOutput = null;
                     serverInput = null;
                     lineInputStream = null;

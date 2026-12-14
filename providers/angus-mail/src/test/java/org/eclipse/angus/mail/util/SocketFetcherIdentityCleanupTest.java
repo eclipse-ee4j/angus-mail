@@ -74,7 +74,7 @@ public class SocketFetcherIdentityCleanupTest {
         if (writeTimeout)
             props.setProperty("mail.smtps.writetimeout", "2000");
         try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            IOException failure = assertThrows(IOException.class, () -> SocketFetcher.getSocket(
+            IOException failure = assertThrows(IOException.class, () -> SocketFetcher.Connection.open(
                     listener.getInetAddress().getHostAddress(), listener.getLocalPort(), props, "mail.smtps",
                     true, useEngine));
             assertSame(timeoutFailure, failure);

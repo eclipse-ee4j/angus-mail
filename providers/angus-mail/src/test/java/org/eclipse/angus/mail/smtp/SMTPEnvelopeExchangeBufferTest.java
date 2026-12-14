@@ -16,8 +16,7 @@
 
 package org.eclipse.angus.mail.smtp;
 
-import org.eclipse.angus.mail.util.DuplexSocket;
-import org.eclipse.angus.mail.util.NioSocketFetcher;
+import org.eclipse.angus.mail.util.SocketFetcher;
 import org.junit.Test;
 
 import java.io.ByteArrayInputStream;
@@ -109,7 +108,7 @@ public class SMTPEnvelopeExchangeBufferTest {
     }
 
     private static final class Connection implements AutoCloseable {
-        final DuplexSocket socket;
+        final Socket socket;
         final Socket peer;
         final SMTPEnvelopeExchange exchange;
 
@@ -124,10 +123,11 @@ public class SMTPEnvelopeExchangeBufferTest {
                 Properties properties = new Properties();
                 properties.setProperty("mail.smtp.connectiontimeout", "3000");
                 properties.setProperty("mail.smtp.timeout", "10000");
-                socket = (DuplexSocket) NioSocketFetcher.getSocket(
-                        loopback.getHostAddress(), server.getLocalPort(), properties, "mail.smtp", false);
+                SocketFetcher.Connection connection = SocketFetcher.Connection.open(
+                        loopback.getHostAddress(), server.getLocalPort(), properties, "mail.smtp", false, true);
+                socket = connection.getSocket();
                 peer = server.accept();
-                exchange = new SMTPEnvelopeExchange(socket, input);
+                exchange = new SMTPEnvelopeExchange(connection, input);
                 exchange.reserve(count);
                 peer.getOutputStream().write(0);
             }

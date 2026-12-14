@@ -68,7 +68,7 @@ public class NioSocketFetcherTest {
         });
         for (boolean useNio : new boolean[]{false, true}) {
             SocketConnectException failure = assertThrows(SocketConnectException.class,
-                    () -> SocketFetcher.getSocket("localhost", 25, props, "mail.smtp", false, useNio));
+                    () -> SocketFetcher.Connection.open("localhost", 25, props, "mail.smtp", false, useNio));
             assertSame(UnavailableTlsFactory.FAILURE, failure.getException());
             assertTrue(failure.getMessage().contains(UnavailableTlsFactory.class.getName()));
         }
@@ -89,9 +89,8 @@ public class NioSocketFetcherTest {
                 String host = loopback.getHostAddress();
                 int port = endpoint.getLocalPort();
                 SocketConnectException failure = assertThrows(SocketConnectException.class, () -> {
-                    try (Socket ignored = useNio
-                            ? NioSocketFetcher.getSocket(host, port, props, "mail.smtp", false)
-                            : SocketFetcher.getSocket(host, port, props, "mail.smtp", false)) { }
+                    try (Socket ignored = SocketFetcher.Connection.open(
+                            host, port, props, "mail.smtp", false, useNio).getSocket()) { }
                 });
                 assertEquals(invalidFactoryPort, failure.getPort());
                 assertTrue(failure.getException() instanceof IllegalArgumentException);
@@ -132,9 +131,8 @@ public class NioSocketFetcherTest {
                 Properties props = new Properties();
                 props.setProperty("mail.smtp.connectiontimeout", "3000");
                 assertThrows(IOException.class, () -> {
-                    try (Socket ignored = useNio
-                            ? NioSocketFetcher.getSocket(host, port, props, "mail.smtp", false)
-                            : SocketFetcher.getSocket(host, port, props, "mail.smtp", false)) { }
+                    try (Socket ignored = SocketFetcher.Connection.open(
+                            host, port, props, "mail.smtp", false, useNio).getSocket()) { }
                 });
                 assertEquals(5, greeting.get(5, TimeUnit.SECONDS).intValue());
             }
@@ -154,7 +152,7 @@ public class NioSocketFetcherTest {
             props.setProperty("mail.smtp.timeout", "250");
             props.setProperty("mail.smtp.writetimeout", "3000");
             SocketConnectException failure = assertThrows(SocketConnectException.class,
-                    () -> NioSocketFetcher.getSocket("localhost", 587, props, "mail.smtp", false));
+                    () -> NioSocketFetcher.getConnection("localhost", 587, props, "mail.smtp", false));
             assertTrue(failure.getCause() instanceof SocketTimeoutException);
             try (Socket client = proxy.accept()) {
                 client.setSoTimeout(2000);
