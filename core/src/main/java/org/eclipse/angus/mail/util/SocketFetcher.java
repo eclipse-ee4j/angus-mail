@@ -133,7 +133,9 @@ public class SocketFetcher {
      * SocketFactory is returned. <p>
      *
      * If the socketFactory.fallback property is set to false, don't
-     * fall back to using regular sockets if the socket factory fails. <p>
+     * fall back to using regular sockets if the socket factory fails.
+     * A failure of an SSLSocketFactory is never retried using a plain
+     * socket, since that would silently disable SSL. <p>
      *
      * The socketFactory.port specifies a port to use when connecting
      * through the socket factory.  If unset, the port argument will be
@@ -165,7 +167,90 @@ public class SocketFetcher {
     public static Socket getSocket(String host, int port, Properties props,
                                    String prefix, boolean useSSL)
             throws IOException {
+        return getConnection(host, port, props, prefix, useSSL).getSocket();
+    }
 
+    /**
+     * Internal connection support for the separately packaged SMTP provider.
+     * The provider owns the socket, including after a STARTTLS upgrade.
+     * @hidden
+     */
+    public static final class Connection {
+        private final Socket socket;
+        private final int tunnelPort;
+
+        Connection(Socket socket, int tunnelPort) {
+            this.socket = socket;
+            this.tunnelPort = tunnelPort;
+        }
+
+        /** Use an already connected socket without changing its I/O mode. */
+        public Connection(Socket socket) {
+            this(socket, -1);
+        }
+
+        public static Connection open(String host, int port, Properties props,
+                String prefix, boolean useSSL, boolean useEngine) throws IOException {
+            if (useEngine)
+                return NioSocketFetcher.getConnection(host, port, props, prefix, useSSL);
+            return getConnection(host, port, props, prefix, useSSL);
+        }
+
+        /** @return the connected socket */
+        public Socket getSocket() {
+            return socket;
+        }
+
+        /** @return the CONNECT destination for an HTTP tunnel, or the connected socket's peer port */
+        public int getPort() {
+            return tunnelPort >= 0 ? tunnelPort : socket.getPort();
+        }
+
+        /** Upgrade the relay connection, not the physical proxy endpoint. */
+        public Connection startTLS(String host, Properties props, String prefix) throws IOException {
+            Socket secure = SocketFetcher.startTLS(socket, host, getPort(), props, prefix);
+            return secure == socket ? this : new Connection(secure, tunnelPort);
+        }
+
+        public boolean isDuplex() {
+            return socket instanceof DuplexSocket;
+        }
+
+        public boolean isSSL() {
+            return socket instanceof SSLSocket ||
+                    (isDuplex() && ((DuplexSocket) socket).isSSL());
+        }
+
+        /**
+         * The provider drains only available bytes, on the calling I/O thread.
+         * @hidden
+         */
+        public interface Input {
+            void readAvailable() throws IOException;
+            boolean hasReply();
+        }
+
+        private DuplexSocket duplex() {
+            if (!isDuplex())
+                throw new IllegalStateException("Connection does not support duplex I/O");
+            return (DuplexSocket) socket;
+        }
+
+        public void setInputHandler(Input input) {
+            duplex().setInputHandler(input == null ? null : input::readAvailable);
+        }
+
+        public void awaitInput(Input input) throws IOException {
+            duplex().awaitInput(input::hasReply);
+        }
+
+        public void abort(Throwable failure) {
+            duplex().abort(failure);
+        }
+    }
+
+    private static Connection getConnection(String host, int port, Properties props,
+            String prefix, boolean useSSL) throws IOException {
         if (logger.isLoggable(Level.FINER))
             logger.finer("getSocket" + ", host " + host + ", port " + port +
                     ", prefix " + prefix + ", useSSL " + useSSL);
@@ -186,72 +271,30 @@ public class SocketFetcher {
         boolean fb = PropUtil.getBooleanProperty(props,
                 prefix + ".socketFactory.fallback", true);
         SocketFactory transportFactory = getTransportSocketFactory(props, prefix);
+        TransportSocketResources resources = null;
         boolean transportAttempted = false;
-
-        int sfPort = -1;
-        String sfErr = "unknown socket factory";
+        SocketFactorySelection selection = new SocketFactorySelection();
         int to = PropUtil.getIntProperty(props, prefix + ".timeout", -1);
         try {
-            /*
-             * If using SSL, first look for SSL-specific class name or
-             * factory instance.
-             */
-            SocketFactory sf = null;
-            String sfPortName = null;
-            if (useSSL) {
-                Object sfo = props.get(prefix + ".ssl.socketFactory");
-                if (sfo instanceof SocketFactory) {
-                    sf = (SocketFactory) sfo;
-                    sfErr = "SSL socket factory instance " + sf;
-                }
-                if (sf == null) {
-                    String sfClass =
-                            props.getProperty(prefix + ".ssl.socketFactory.class");
-                    sf = getSocketFactory(sfClass);
-                    sfErr = "SSL socket factory class " + sfClass;
-                }
-                sfPortName = ".ssl.socketFactory.port";
-            }
-
-            if (sf == null) {
-                Object sfo = props.get(prefix + ".socketFactory");
-                if (sfo instanceof SocketFactory) {
-                    sf = (SocketFactory) sfo;
-                    sfErr = "socket factory instance " + sf;
-                }
-                if (sf == null) {
-                    String sfClass =
-                            props.getProperty(prefix + ".socketFactory.class");
-                    sf = getSocketFactory(sfClass);
-                    sfErr = "socket factory class " + sfClass;
-                }
-                sfPortName = ".socketFactory.port";
-            }
-
-            // if we now have a socket factory, use it
-            if (sf != null || transportFactory != null) {
-                if (sf != null)
-                    sfPort = PropUtil.getIntProperty(props,
-                            prefix + sfPortName, -1);
-
-                // if port passed in via property isn't valid, use param
-                if (sfPort == -1)
-                    sfPort = port;
+            selection.selectForConnection(props, prefix, useSSL);
+            if (selection.factory != null || transportFactory != null) {
+                resources = new TransportSocketResources();
+                selection.selectPort(props, prefix, port);
                 if (transportFactory != null) {
                     transportAttempted = true;
                     socket = createSocketWithTransportFactory(localaddr, localport,
-                            host, sfPort, cto, to, props, prefix, sf, useSSL,
-                            transportFactory);
+                            host, selection.port, cto, to, props, prefix, selection.factory, useSSL,
+                            transportFactory, resources);
                 } else {
                     socket = createSocket(localaddr, localport,
-                            host, sfPort, cto, to, props, prefix, sf, useSSL,
-                            null);
+                            host, selection.port, cto, to, props, prefix, selection.factory, useSSL,
+                            resources);
                 }
             }
         } catch (SocketTimeoutException sex) {
             throw sex;
         } catch (Exception ex) {
-            if (!fb || transportAttempted) {
+            if (!fb || transportAttempted || selection.wouldDropSSL(useSSL)) {
                 if (ex instanceof InvocationTargetException) {
                     Throwable t =
                             ((InvocationTargetException) ex).getTargetException();
@@ -260,29 +303,25 @@ public class SocketFetcher {
                 }
                 if (ex instanceof IOException)
                     throw (IOException) ex;
-                throw new SocketConnectException("Using " + sfErr, ex,
-                        host, sfPort, cto);
+                throw new SocketConnectException("Using " + selection.description, ex,
+                        host, selection.port, cto);
             }
         }
 
         if (socket == null) {
+            resources = new TransportSocketResources();
             if (transportFactory != null)
                 socket = createSocketWithTransportFactory(localaddr, localport,
                         host, port, cto, to, props, prefix, null, useSSL,
-                        transportFactory);
+                        transportFactory, resources);
             else
                 socket = createSocket(localaddr, localport,
-                        host, port, cto, to, props, prefix, null, useSSL, null);
-
-        } else {
-            if (to >= 0 && transportFactory == null) {
-                if (logger.isLoggable(Level.FINEST))
-                    logger.finest("set socket read timeout " + to);
-                socket.setSoTimeout(to);
-            }
+                        host, port, cto, to, props, prefix, null, useSSL, resources);
+        } else if (to >= 0 && transportFactory == null) {
+            resources.restoreReadTimeout(socket, to);
         }
 
-        return socket;
+        return new Connection(socket, resources.tunnelPort);
     }
 
     public static Socket getSocket(String host, int port, Properties props,
@@ -303,7 +342,7 @@ public class SocketFetcher {
                                        SocketFactory sf, boolean useSSL,
                                        TransportSocketResources transportResources)
             throws IOException {
-        Socket socket = transportResources == null ? null : transportResources.physical;
+        Socket socket = transportResources.physical;
 
         if (logger.isLoggable(Level.FINEST))
             logger.finest("create socket: prefix " + prefix +
@@ -339,7 +378,7 @@ public class SocketFetcher {
                     logger.finer("web proxy user " + proxyUser + ", password " +
                             (proxyPassword == null ? "<null>" : "<non-null>"));
             }
-        } else if (transportResources == null && (socksHost =
+        } else if (socket == null && (socksHost =
                 props.getProperty(prefix + ".socks.host", null)) != null) {
             int i = socksHost.indexOf(':');
             if (i >= 0) {
@@ -371,6 +410,7 @@ public class SocketFetcher {
             } else
                 socket = new Socket();
         }
+        transportResources.physical = socket;
         if (to >= 0) {
             if (logger.isLoggable(Level.FINEST))
                 logger.finest("set socket read timeout " + to);
@@ -386,17 +426,17 @@ public class SocketFetcher {
             socket = executorService == null ?
                     new WriteTimeoutSocket(socket, writeTimeout) :
                     new WriteTimeoutSocket(socket, writeTimeout, executorService);
-            if (transportResources != null)
-                transportResources.writeTimeout = socket;
+            transportResources.writeTimeout = socket;
         }
         if (localaddr != null)
             socket.bind(new InetSocketAddress(localaddr, localport));
         try {
             logger.finest("connecting...");
-            if (proxyHost != null)
+            if (proxyHost != null) {
                 proxyConnect(socket, proxyHost, proxyPort,
                         proxyUser, proxyPassword, host, port, cto);
-            else if (cto >= 0)
+                transportResources.tunnelPort = port;
+            } else if (cto >= 0)
                 socket.connect(new InetSocketAddress(host, port), cto);
             else
                 socket.connect(new InetSocketAddress(host, port));
@@ -438,8 +478,7 @@ public class SocketFetcher {
             else
                 ssf = (SSLSocketFactory) SSLSocketFactory.getDefault();
             socket = ssf.createSocket(socket, host, port, true);
-            if (transportResources != null)
-                transportResources.layered = socket;
+            transportResources.layered = socket;
             sf = ssf;
         }
 
@@ -456,7 +495,7 @@ public class SocketFetcher {
      * Resolve the independent transport factory without allowing an invalid
      * declaration to select a different transport through legacy fallback.
      */
-    private static SocketFactory getTransportSocketFactory(Properties props,
+    static SocketFactory getTransportSocketFactory(Properties props,
                                                             String prefix)
             throws IOException {
         String key = prefix + ".socketFactory.transport";
@@ -501,8 +540,7 @@ public class SocketFetcher {
     private static Socket createSocketWithTransportFactory(InetAddress localaddr,
             int localport, String host, int port, int cto, int to,
             Properties props, String prefix, SocketFactory sf, boolean useSSL,
-            SocketFactory transportFactory) throws IOException {
-        TransportSocketResources resources = new TransportSocketResources();
+            SocketFactory transportFactory, TransportSocketResources resources) throws IOException {
         try {
             Socket transportSocket = transportFactory.createSocket();
             resources.physical = transportSocket;
@@ -524,13 +562,26 @@ public class SocketFetcher {
         }
     }
 
-    /** Retain layers whose own resources must retire even after the TCP socket closes. */
-    private static final class TransportSocketResources {
-        private Socket physical;
-        private Socket writeTimeout;
-        private Socket layered;
+    /** Layers and HTTP tunnel destination belonging to one connection attempt. */
+    static final class TransportSocketResources {
+        Socket physical;
+        Socket writeTimeout;
+        Socket layered;
+        int tunnelPort = -1;
 
-        private void closeAfterFailure(Throwable failure) {
+        // Run outside the factory fallback boundary once the connection is established.
+        void restoreReadTimeout(Socket socket, int timeout) throws IOException {
+            try {
+                if (logger.isLoggable(Level.FINEST))
+                    logger.finest("set socket read timeout " + timeout);
+                socket.setSoTimeout(timeout);
+            } catch (IOException | RuntimeException | Error failure) {
+                closeAfterFailure(failure);
+                throw failure;
+            }
+        }
+
+        void closeAfterFailure(Throwable failure) {
             // This closes the plain transport and retires an internally owned
             // timer, without shutting down a caller-supplied scheduler.
             close(writeTimeout, false, failure);
@@ -559,11 +610,64 @@ public class SocketFetcher {
      * Is the socket factory an SSL socket factory instance that was set
      * in the properties, rather than one created from a class name?
      */
-    private static boolean isSSLSocketFactoryInstance(SocketFactory sf,
+    static boolean isSSLSocketFactoryInstance(SocketFactory sf,
                                                       Properties props, String prefix) {
         return sf instanceof SSLSocketFactory &&
                 (sf == props.get(prefix + ".ssl.socketFactory") ||
                         sf == props.get(prefix + ".socketFactory"));
+    }
+
+    /** Retains lookup context even when reflective factory construction fails. */
+    static final class SocketFactorySelection {
+        SocketFactory factory;
+        private boolean declaredSSL;
+        String description = "unknown socket factory";
+        private String portProperty;
+        int port = -1;
+
+        void selectForConnection(Properties props, String prefix, boolean useSSL)
+                throws ReflectiveOperationException {
+            if (useSSL) {
+                selectConfiguredFactory(props, prefix + ".ssl.socketFactory",
+                        "SSL socket factory");
+                portProperty = ".ssl.socketFactory.port";
+            }
+            if (factory == null) {
+                selectConfiguredFactory(props, prefix + ".socketFactory",
+                        "socket factory");
+                portProperty = ".socketFactory.port";
+            }
+        }
+
+        void selectPort(Properties props, String prefix, int requestedPort) {
+            if (factory != null)
+                port = PropUtil.getIntProperty(props, prefix + portProperty, -1);
+            if (port == -1)
+                port = requestedPort;
+        }
+
+        boolean wouldDropSSL(boolean useSSL) {
+            return !useSSL && (declaredSSL || factory instanceof SSLSocketFactory);
+        }
+
+        void selectConfiguredFactory(Properties props, String key,
+                String label) throws ReflectiveOperationException {
+            Object candidate = props.get(key);
+            if (candidate instanceof SocketFactory) {
+                factory = (SocketFactory) candidate;
+                description = label + " instance " + factory;
+            }
+            if (factory == null) {
+                String factoryClass = props.getProperty(key + ".class");
+                description = label + " class " + factoryClass;
+                Class<?> type = getSocketFactoryClass(factoryClass);
+                // getDefault() can fail after the class has already established that TLS is required.
+                declaredSSL = type != null && SSLSocketFactory.class.isAssignableFrom(type);
+                factory = instantiateSocketFactory(type);
+                if (declaredSSL && !(factory instanceof SSLSocketFactory))
+                    throw new ClassCastException(description + " did not return an SSLSocketFactory");
+            }
+        }
     }
 
     /**
@@ -574,27 +678,29 @@ public class SocketFetcher {
             NoSuchMethodException,
             IllegalAccessException,
             InvocationTargetException {
+        return instantiateSocketFactory(getSocketFactoryClass(sfClass));
+    }
+
+    private static Class<?> getSocketFactoryClass(String sfClass) throws ClassNotFoundException {
         if (sfClass == null || sfClass.length() == 0)
             return null;
 
-        // dynamically load the class
-
         ClassLoader cl = getContextClassLoader();
-        Class<?> clsSockFact = null;
         if (cl != null) {
             try {
-                clsSockFact = Class.forName(sfClass, false, cl);
+                return Class.forName(sfClass, false, cl);
             } catch (ClassNotFoundException cex) {
+                // Try the mail provider's loader next.
             }
         }
-        if (clsSockFact == null)
-            clsSockFact = Class.forName(sfClass);
-        // get & invoke the getDefault() method
-        Method mthGetDefault = clsSockFact.getMethod("getDefault"
-        );
-        SocketFactory sf = (SocketFactory)
-                mthGetDefault.invoke(new Object(), new Object[]{});
-        return sf;
+        return Class.forName(sfClass, false, SocketFetcher.class.getClassLoader());
+    }
+
+    private static SocketFactory instantiateSocketFactory(Class<?> type)
+            throws NoSuchMethodException, IllegalAccessException, InvocationTargetException {
+        if (type == null)
+            return null;
+        return (SocketFactory) type.getMethod("getDefault").invoke(null);
     }
 
     /**
@@ -647,7 +753,23 @@ public class SocketFetcher {
      */
     public static Socket startTLS(Socket socket, String host, Properties props,
                                   String prefix) throws IOException {
-        int port = socket.getPort();
+        return startTLS(socket, host, socket.getPort(), props, prefix);
+    }
+
+    /**
+     * Start TLS using the destination of the connection, including through a proxy.
+     * @param socket connected socket
+     * @param host destination host
+     * @param port destination port for a plain socket (a duplex socket retains its own)
+     * @param props connection properties
+     * @param prefix property prefix
+     * @return the TLS socket
+     * @exception IOException for TLS setup failure
+     */
+    private static Socket startTLS(Socket socket, String host, int port, Properties props,
+                                   String prefix) throws IOException {
+        if (socket instanceof DuplexSocket)
+            return NioSocketFetcher.startTLS(socket, host, props, prefix);
         if (logger.isLoggable(Level.FINER))
             logger.finer("startTLS host " + host + ", port " + port);
 
@@ -744,7 +866,7 @@ public class SocketFetcher {
      * Check the identity of the server as specified by the
      * mail.<protocol>.ssl.checkserveridentity property.
      */
-    private static void configureSSLSocket(Socket socket, String host,
+    static void configureSSLSocket(Socket socket, String host,
                                            Properties props, String prefix, SocketFactory sf)
             throws IOException {
         if (!(socket instanceof SSLSocket))
@@ -841,7 +963,7 @@ public class SocketFetcher {
     }
 
     /** Conscrypt recognizes HTTPS endpoint identification, but not LDAPS. */
-    private static String endpointIdentificationAlgorithm(Properties props,
+    static String endpointIdentificationAlgorithm(Properties props,
             String prefix, Class<?> tlsType) {
         if (!PropUtil.getBooleanProperty(props,
                 prefix + ".ssl.checkserveridentity", true))
@@ -855,7 +977,7 @@ public class SocketFetcher {
         return "LDAPS";
     }
 
-    private static IOException cleanupAndThrow(Socket socket, IOException ife) {
+    static IOException cleanupAndThrow(Socket socket, IOException ife) {
         try {
             socket.close();
         } catch (Throwable thr) {
@@ -943,7 +1065,7 @@ public class SocketFetcher {
     * @throws ClassCastException if hostnameverifier is not a {@link HostnameVerifier}
     * @throws ReflectiveOperationException if unable to construct a {@link HostnameVerifier}
     */
-   private static HostnameVerifier getHostnameVerifier(Properties props, String prefix)
+   static HostnameVerifier getHostnameVerifier(Properties props, String prefix)
            throws ReflectiveOperationException {
 
         //Custom object is used before factory.
@@ -1045,7 +1167,7 @@ public class SocketFetcher {
      * <blank line>
      * </pre>
      */
-    private static void proxyConnect(Socket socket,
+    static void proxyConnect(Socket socket,
                                      String proxyHost, int proxyPort,
                                      String proxyUser, String proxyPassword,
                                      String host, int port, int cto)
@@ -1132,7 +1254,7 @@ public class SocketFetcher {
      * Parse a string into whitespace separated tokens
      * and return the tokens in an array.
      */
-    private static String[] stringArray(String s) {
+    static String[] stringArray(String s) {
         StringTokenizer st = new StringTokenizer(s);
         List<String> tokens = new ArrayList<>();
         while (st.hasMoreTokens())
@@ -1468,4 +1590,9 @@ public class SocketFetcher {
             return getClass().getSimpleName() + " -> " + failover;
         }
     }
+
+    static HostnameVerifier getMailHostnameVerifier() {
+        return MailHostnameVerifier.of();
+    }
+
 }
