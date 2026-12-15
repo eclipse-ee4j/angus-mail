@@ -38,6 +38,7 @@ for the Eclipse EE4J Angus Mail project:
 256: reject SASL and DIGEST-MD5 success before the mechanism completes
 258: use SecureRandom for the NTLMv2 client challenge
 260: validate line count and begin line in UUDecoderStream
+261: strip the Resent-Bcc header before sending a message
 
           CHANGES IN THE 2.0.5 RELEASE
           ----------------------------
