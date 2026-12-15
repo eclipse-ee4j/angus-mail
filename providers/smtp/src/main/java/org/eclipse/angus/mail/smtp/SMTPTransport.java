@@ -165,9 +165,12 @@ public class SMTPTransport extends Transport {
     private PipelinedEnvelope pipelinedEnvelope;
 
     /**
-     * Headers that should not be included when sending
+     * Headers that should not be included when sending.
+     * Bcc and Resent-Bcc name blind copy recipients and must not reach
+     * the other recipients (RFC 5322, sections 3.6.3 and 3.6.6).
      */
-    private static final String[] ignoreList = {"Bcc", "Content-Length"};
+    private static final String[] ignoreList =
+            {"Bcc", "Resent-Bcc", "Content-Length"};
     private static final byte[] CRLF = {(byte) '\r', (byte) '\n'};
     private static final String UNKNOWN = "UNKNOWN";    // place holder
     private static final String[] UNKNOWN_SA = new String[0]; // place holder
