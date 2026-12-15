@@ -60,12 +60,11 @@ public class QDecoderStream extends QPDecoderStream {
             ba[0] = (byte) in.read();
             ba[1] = (byte) in.read();
             // .. and decode them
-            try {
-                return ASCIIUtility.parseInt(ba, 0, 2, 16);
-            } catch (NumberFormatException nex) {
+            int atom = decodeAtom(ba);
+            if (atom < 0)
                 throw new DecodingException(
-                        "QDecoder: Error in QP stream " + nex.getMessage());
-            }
+                        "QDecoder: Error in QP stream, illegal encoded atom");
+            return atom;
         } else
             return c;
     }

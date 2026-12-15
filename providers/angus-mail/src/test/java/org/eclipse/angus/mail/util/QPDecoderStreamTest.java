@@ -40,6 +40,17 @@ public class QPDecoderStreamTest {
         return bos.toByteArray();
     }
 
+    private static byte[] decodeBuffered(byte[] in) throws Exception {
+        InputStream qp = new QPDecoderStream(new ByteArrayInputStream(in));
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] buf = new byte[8];
+        int n;
+        while ((n = qp.read(buf, 0, buf.length)) != -1)
+            bos.write(buf, 0, n);
+        qp.close();
+        return bos.toByteArray();
+    }
+
     /**
      * A valid encoded atom decodes to the corresponding byte.
      */
@@ -67,5 +78,32 @@ public class QPDecoderStreamTest {
     public void testTruncatedSoftBreakAtEOF() throws Exception {
         assertArrayEquals(new byte[0], decode(new byte[]{'=', '\r'}));
         assertArrayEquals(new byte[]{'A'}, decode(new byte[]{'A', '=', '\r'}));
+    }
+
+    /**
+     * An atom starting with a '-' isn't an encoded atom.  It's passed through
+     * literally, like an atom with any other non hex digit, instead of
+     * decoding to a negative value that read() reports as end of stream.
+     */
+    @Test
+    public void testSignedAtom() throws Exception {
+        byte[] eof = new byte[]{'A', 'B', '=', '-', '1', 'C', 'D'};
+        assertArrayEquals(eof, decode(eof));
+        assertArrayEquals(eof, decodeBuffered(eof));
+        byte[] nul = new byte[]{'A', '=', '-', '0', 'B'};
+        assertArrayEquals(nul, decode(nul));
+        assertArrayEquals(nul, decodeBuffered(nul));
+        byte[] neg = new byte[]{'A', '=', '-', '5', 'B'};
+        assertArrayEquals(neg, decode(neg));
+        assertArrayEquals(neg, decodeBuffered(neg));
+    }
+
+    /**
+     * Both read methods decode a valid atom the same way.
+     */
+    @Test
+    public void testDecodeAtomBuffered() throws Exception {
+        assertArrayEquals(new byte[]{'A'},
+                decodeBuffered(new byte[]{'=', '4', '1'}));
     }
 }

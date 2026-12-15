@@ -21,6 +21,7 @@ for the Eclipse EE4J Angus Mail project:
 99: POP3Message.writeTo(OutputStream os); writes each byte individually to the OutputStream
 199: Send message and report success on unknown 2yz recipient error
 206: BASE64DecoderStream does not skip 0xFF bytes
+213: Opt-in SMTP envelope PIPELINING
 230: do not let the NTLM type 2 flags downgrade an NTLMv2 client
 238: avoid emitting a phantom byte on truncated input in QPDecoderStream
 237: reject CR and LF in IMAP and POP3 command lines
@@ -33,6 +34,7 @@ for the Eclipse EE4J Angus Mail project:
 250: reject CR and LF in the proxy CONNECT target host
 249: IMAP APPEND can write past the literal when the message changes between passes
 248: reject envelope addresses that add ESMTP parameters to MAIL and RCPT
+255: do not fall back to a plain socket when an SSL socket factory fails
 256: reject SASL and DIGEST-MD5 success before the mechanism completes
 258: use SecureRandom for the NTLMv2 client challenge
 260: validate line count and begin line in UUDecoderStream
