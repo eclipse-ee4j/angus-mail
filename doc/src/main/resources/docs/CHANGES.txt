@@ -39,6 +39,7 @@ for the Eclipse EE4J Angus Mail project:
 258: use SecureRandom for the NTLMv2 client challenge
 260: validate line count and begin line in UUDecoderStream
 261: strip the Resent-Bcc header before sending a message
+263: reject non-fold line breaks in LineOutputStream.writeln
 
           CHANGES IN THE 2.0.5 RELEASE
           ----------------------------

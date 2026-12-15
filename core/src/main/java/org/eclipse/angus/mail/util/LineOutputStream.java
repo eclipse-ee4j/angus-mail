@@ -65,8 +65,32 @@ public class LineOutputStream extends FilterOutputStream implements jakarta.mail
             bytes = s.getBytes(StandardCharsets.UTF_8);
         else
             bytes = ASCIIUtility.getBytes(s);
+        validateLine(bytes);
         out.write(bytes);
         out.write(newline);
+    }
+
+    /**
+     * Reject a CR or LF that would end this line early.  A header field
+     * holds a line break only as part of a fold, a CRLF followed by a
+     * space or a horizontal tab, so any other CR or LF starts a line of
+     * its own and the rest of the field becomes a header line.  This
+     * includes a char whose low byte, the only byte written out when
+     * UTF-8 is not allowed, is a CR or LF.
+     */
+    private static void validateLine(byte[] bytes) throws IOException {
+        for (int i = 0; i < bytes.length; i++) {
+            byte b = bytes[i];
+            if (b != '\r' && b != '\n')
+                continue;
+            if (b == '\r' && i + 2 < bytes.length && bytes[i + 1] == '\n' &&
+                    (bytes[i + 2] == ' ' || bytes[i + 2] == '\t')) {
+                i += 2;        // a fold, the line continues
+                continue;
+            }
+            throw new IOException("Line contains illegal character: " +
+                    String.format("0x%02x", b));
+        }
     }
 
     @Override
