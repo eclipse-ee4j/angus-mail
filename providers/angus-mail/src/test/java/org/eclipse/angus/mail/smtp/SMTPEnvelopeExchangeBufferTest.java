@@ -110,7 +110,7 @@ public class SMTPEnvelopeExchangeBufferTest {
     private static final class Connection implements AutoCloseable {
         final Socket socket;
         final Socket peer;
-        final SMTPEnvelopeExchange exchange;
+        final SMTPReplyCollector exchange;
 
         Connection(String replies, int count) throws IOException {
             this(new ByteArrayInputStream(replies.getBytes(StandardCharsets.US_ASCII)), count);
@@ -127,7 +127,7 @@ public class SMTPEnvelopeExchangeBufferTest {
                         loopback.getHostAddress(), server.getLocalPort(), properties, "mail.smtp", false, true);
                 socket = connection.getSocket();
                 peer = server.accept();
-                exchange = new SMTPEnvelopeExchange(connection, input);
+                exchange = new SMTPReplyCollector(connection, input);
                 exchange.reserve(count);
                 peer.getOutputStream().write(0);
             }
