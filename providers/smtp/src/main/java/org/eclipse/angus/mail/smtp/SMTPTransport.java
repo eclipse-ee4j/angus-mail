@@ -159,10 +159,14 @@ public class SMTPTransport extends Transport {
     private boolean debugpassword;    // include password in debug output?
     private boolean allowutf8;        // allow UTF-8 usernames and passwords?
     private int chunkSize;        // chunk size if CHUNKING supported
-    private boolean pipelining;   // pipeline the message envelope?
+    private boolean pipelining;
 
-    // Non-null only during an opt-in envelope, under the transport monitor.
+    // At most one reply collector is active, under the transport monitor.
     private PipelinedEnvelope pipelinedEnvelope;
+    private SMTPReplyCollector bdatReplies;
+
+    private static final int MAX_BDAT_CHUNKS = 16;
+    private static final int MAX_BDAT_BYTES = 1024 * 1024;
 
     /**
      * Headers that should not be included when sending.
@@ -1356,7 +1360,8 @@ public class SMTPTransport extends Transport {
         }
 
         try {
-            if (canPipelineEnvelope())
+            boolean usePipelining = canPipeline();
+            if (usePipelining)
                 sendEnvelope();
             else {
                 mailFrom();
@@ -1372,8 +1377,7 @@ public class SMTPTransport extends Transport {
                  * from the message content, and b) the message content is
                  * encoded before we even know that we can use BDAT.
                  */
-                this.message.writeTo(bdat(), ignoreList);
-                finishBdat();
+                sendBdat(usePipelining);
             } else {
                 this.message.writeTo(data(), ignoreList);
                 finishData();
@@ -1926,7 +1930,7 @@ public class SMTPTransport extends Transport {
      * use its command builders, recipient state, reply queue, or callbacks.
      */
     private final class PipelinedEnvelope {
-        private SMTPEnvelopeExchange exchange;
+        private SMTPReplyCollector exchange;
         private EnvelopeCommandCapture commandCapture;
 
         private String envelopeFrom() throws MessagingException {
@@ -2059,7 +2063,7 @@ public class SMTPTransport extends Transport {
             EnvelopeState state = new EnvelopeState(from, senderCommand);
             boolean complete = false;
             pipelinedEnvelope = this;
-            exchange = new SMTPEnvelopeExchange(connection, serverInput);
+            exchange = new SMTPReplyCollector(connection, serverInput);
             try {
                 sendEnvelopeCommands(state, notify);
                 complete = true;
@@ -2311,7 +2315,7 @@ public class SMTPTransport extends Transport {
 
             private boolean add(InternetAddress address, String notify)
                     throws MessagingException {
-                if (commands.size() == SMTPEnvelopeExchange.MAX_COMMANDS) {
+                if (commands.size() == SMTPReplyCollector.MAX_COMMANDS) {
                     flush();
                     if (state.failure != null)
                         return false;
@@ -2329,14 +2333,14 @@ public class SMTPTransport extends Transport {
                 EnvelopeCommand command = captureEnvelopeCommand(cmd, address);
                 long size = (long) command.bytes.length + CRLF.length;
                 if (!commands.isEmpty() &&
-                        bytes + size > SMTPEnvelopeExchange.MAX_COMMAND_BYTES) {
+                        bytes + size > SMTPReplyCollector.MAX_COMMAND_BYTES) {
                     flush();
                     if (state.failure != null)
                         return false;
                 }
                 commands.add(command);
                 bytes += size;
-                if (size > SMTPEnvelopeExchange.MAX_COMMAND_BYTES)
+                if (size > SMTPReplyCollector.MAX_COMMAND_BYTES)
                     flush();
                 return state.failure == null;
             }
@@ -2631,19 +2635,7 @@ public class SMTPTransport extends Transport {
         int readReply() throws MessagingException {
             if (commandCapture != null)
                 throw new MessagingException("Reply read while queuing envelope");
-            try {
-                SMTPEnvelopeExchange.Reply reply = exchange.take();
-                lastServerResponse = reply.text;
-                lastReturnCode = reply.code;
-                return reply.code;
-            } catch (InterruptedException ex) {
-                Thread.currentThread().interrupt();
-                throw new MessagingException("SMTP envelope interrupted", ex);
-            } catch (IOException ex) {
-                lastServerResponse = ex.getMessage();
-                lastReturnCode = -1;
-                throw new MessagingException("SMTP envelope read failed", ex);
-            }
+            return readPipelinedReply(exchange, "envelope");
         }
     }
 
@@ -2661,13 +2653,13 @@ public class SMTPTransport extends Transport {
         new PipelinedEnvelope().send();
     }
 
-    private boolean canPipelineEnvelope() {
+    private boolean canPipeline() {
         return pipelining && supportsExtension("PIPELINING") &&
                 isPipeliningCompatible() && connection != null && connection.isDuplex();
     }
 
     /**
-     * Returns whether this implementation can use envelope pipelining.
+     * Returns whether this implementation can use envelope and BDAT pipelining.
      * Only the stock SMTP and SMTPS transports opt in by default.
      * Subclasses must explicitly opt in after checking their overrides.
      * <p>
@@ -2681,6 +2673,8 @@ public class SMTPTransport extends Transport {
      * more than one outstanding command. The I/O pump calls no transport hooks.
      * A command prepared for the next group may remain unwritten if an
      * earlier group fails; a command callback is not proof of a write.
+     * With CHUNKING, multiple non-final BDAT commands may also precede their
+     * replies. All those replies are checked before the final BDAT command.
      *
      * @return true if the subclass supports this callback timing
      */
@@ -3000,6 +2994,35 @@ public class SMTPTransport extends Transport {
         assert Thread.holdsLock(this);
         dataStream.ensureAtBOL();
         issueSendCommand(".", 250);
+    }
+
+    private void sendBdat(boolean usePipelining)
+            throws IOException, MessagingException {
+        if (usePipelining && bdatWindowSize() > 1)
+            bdatReplies = new SMTPReplyCollector(connection, serverInput);
+        try {
+            message.writeTo(bdat(), ignoreList);
+            finishBdat();
+            // A subclass can provide its own stream instead of our LAST path.
+            if (bdatReplies != null)
+                bdatReplies.finish(true, null);
+        } catch (IOException | MessagingException | RuntimeException | Error ex) {
+            // A partial chunk cannot be followed by RSET. Keep the original
+            // failure and close rather than guessing how much was written.
+            if (bdatReplies != null)
+                bdatReplies.finish(false, ex);
+            throw ex;
+        } finally {
+            bdatReplies = null;
+        }
+    }
+
+    /**
+     * Only full chunks precede LAST. Bound unacknowledged bytes without
+     * buffering a second copy of each chunk.
+     */
+    private int bdatWindowSize() {
+        return Math.min(MAX_BDAT_CHUNKS, MAX_BDAT_BYTES / chunkSize);
     }
 
     /**
@@ -3350,6 +3373,23 @@ public class SMTPTransport extends Transport {
         }
     }
 
+    private int readPipelinedReply(SMTPReplyCollector replies, String phase)
+            throws MessagingException {
+        try {
+            SMTPReplyCollector.Reply reply = replies.take();
+            lastServerResponse = reply.text;
+            lastReturnCode = reply.code;
+            return reply.code;
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new MessagingException("SMTP " + phase + " interrupted", ex);
+        } catch (IOException ex) {
+            lastServerResponse = ex.getMessage();
+            lastReturnCode = -1;
+            throw new MessagingException("SMTP " + phase + " read failed", ex);
+        }
+    }
+
     /**
      * Reads server reponse returning the <code>returnCode</code>
      * as the number.  Returns -1 on failure. Sets
@@ -3363,6 +3403,8 @@ public class SMTPTransport extends Transport {
         assert Thread.holdsLock(this);
         if (pipelinedEnvelope != null)
             return pipelinedEnvelope.readReply();
+        if (bdatReplies != null && bdatReplies.outstanding() != 0)
+            return readPipelinedReply(bdatReplies, "BDAT");
         String serverResponse = "";
         int returnCode = 0;
         StringBuilder buf = new StringBuilder(100);
@@ -3749,20 +3791,46 @@ public class SMTPTransport extends Transport {
          */
         private void bdat(byte[] b, int off, int len, boolean last)
                 throws IOException {
-            if (len > 0 || last) {
-                try {
-                    if (last)
-                        sendCommand("BDAT " + len + " LAST");
-                    else
-                        sendCommand("BDAT " + len);
-                    out.write(b, off, len);
-                    out.flush();
-                    int ret = readServerResponse();
-                    if (ret != 250)
-                        throw new IOException(lastServerResponse);
-                } catch (MessagingException mex) {
-                    throw new IOException("BDAT write exception", mex);
-                }
+            if (len == 0 && !last)
+                return;
+            try {
+                if (last)
+                    finishChunkPipeline();
+                else if (bdatReplies != null)
+                    bdatReplies.reserveChunk();
+
+                sendCommand("BDAT " + len + (last ? " LAST" : ""));
+                out.write(b, off, len);
+                out.flush();
+                checkChunkReplies(chunkRepliesDue());
+            } catch (MessagingException mex) {
+                throw new IOException("BDAT write exception", mex);
+            }
+        }
+
+        private void finishChunkPipeline() throws IOException, MessagingException {
+            if (bdatReplies == null)
+                return;
+            // Subclasses may mark the message as possibly accepted as soon
+            // as they see the LAST command. Check earlier replies first.
+            checkChunkReplies(bdatReplies.outstanding());
+            bdatReplies.finish(true, null);
+            bdatReplies = null;
+        }
+
+        private int chunkRepliesDue() {
+            if (bdatReplies == null)
+                return 1;
+            int outstanding = bdatReplies.outstanding();
+            // Act on early failures, but wait only when the window is full.
+            return outstanding >= bdatWindowSize() ? outstanding : bdatReplies.queued();
+        }
+
+        private void checkChunkReplies(int count)
+                throws IOException, MessagingException {
+            for (int i = 0; i < count; i++) {
+                if (readServerResponse() != 250)
+                    throw new IOException(lastServerResponse);
             }
         }
     }
