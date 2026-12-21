@@ -849,8 +849,12 @@ public class SMTPPipeliningTest {
         }
 
         Exchange(int recipients, boolean ssl, int... groups) throws Exception {
+            this(recipients, ssl, new GatedHandler(recipients + 1, groups));
+        }
+
+        Exchange(int recipients, boolean ssl, GatedHandler handler) throws Exception {
             this.ssl = ssl;
-            handler = new GatedHandler(recipients + 1, groups);
+            this.handler = handler;
             server = ssl ? new TestServer(handler, handler.context) : new TestServer(handler);
             server.start();
             properties.setProperty("mail.smtp.pipelining", "true");
@@ -929,7 +933,7 @@ public class SMTPPipeliningTest {
         }
     }
 
-    static final class GatedHandler extends SMTPHandler {
+    static class GatedHandler extends SMTPHandler {
         final int total;
         final int[] expectedGroups;
         final SSLContext context;

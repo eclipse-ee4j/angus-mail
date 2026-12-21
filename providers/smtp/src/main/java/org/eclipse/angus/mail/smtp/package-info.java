@@ -152,8 +152,9 @@
  * Set the <code>mail.smtp.chunksize</code> property to the desired chunk
  * size in bytes.
  * If the server supports the CHUNKING extension, the BDAT command will be
- * used to send the message in chunksize pieces.  BDAT chunks are not
- * pipelined, so this will be slower than sending the message in one piece.
+ * used to send the message in chunks of that size. By default, the provider
+ * waits for each chunk's reply before sending the next one. See
+ * <a href="#mail.smtp.pipelining">mail.smtp.pipelining</a> below.
  * Note also that the BINARYMIME extension described in RFC 3030 is NOT supported.
  * </P>
  * <A ID="properties"><STRONG>Properties</STRONG></A>
@@ -256,12 +257,17 @@
  * {@link org.eclipse.angus.mail.smtp.SMTPTransport#isPipeliningCompatible},
  * the ordinary sequential envelope is used. For SMTPS use
  * <code>mail.smtps.pipelining</code>.
- * All envelope replies are checked before DATA or BDAT. BDAT chunks
- * themselves are not pipelined. Groups are limited to 32 commands or
+ * All envelope replies are checked before DATA or BDAT. When CHUNKING is
+ * also advertised and a positive chunk size is configured, the same option
+ * allows up to 16 non-final BDAT chunks or 1 MiB of chunk data in flight,
+ * whichever limit is reached first.
+ * Chunks larger than 512 KiB are sent sequentially. The final BDAT command
+ * is sent only after all previous chunks have succeeded.
+ * Envelope groups are limited to 32 commands or
  * 32 KiB of encoded commands; a larger individual command is sent alone.
  * These limits bound queued commands, not socket buffers or reply sizes.
  * Separately, TLS working buffers grow to at most 1 MiB each, and unconsumed
- * plaintext is limited to 4 MiB. Each envelope reply is limited to 1 MiB of
+ * plaintext is limited to 4 MiB. Each pipelined reply is limited to 1 MiB of
  * received bytes and queued replies to 4 MiB. Exceeding these limits closes
  * the connection and fails the send without replay. Message content streams
  * through the buffers and is not subject to these size limits.

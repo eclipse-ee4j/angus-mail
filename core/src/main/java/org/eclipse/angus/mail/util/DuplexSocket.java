@@ -175,7 +175,6 @@ final class DuplexSocket extends Socket {
      */
     void setInputHandler(InputHandler handler) {
         this.handler = handler;
-        inputDeadline = handler == null ? Long.MAX_VALUE : deadline(readTimeout);
     }
 
     /**
@@ -189,15 +188,13 @@ final class DuplexSocket extends Socket {
     void awaitInput(InputCondition condition) throws IOException {
         enter();
         try {
-            long deadline = deadline(socket.getSoTimeout());
-            if (handler != null) {
-                inputDeadline = deadline;
-                deadline = Long.MAX_VALUE;
-            }
+            // A write can drain early replies without waiting for one.
+            // Start the read timeout only when the caller needs input.
+            inputDeadline = deadline(socket.getSoTimeout());
             while (!condition.isComplete()) {
                 if (eof || tlsClosed)
                     throw new EOFException("[EOF]");
-                pump(deadline);
+                pump(inputDeadline);
             }
         } catch (IOException ex) {
             IOException failure = socketFailure(ex);
@@ -398,7 +395,7 @@ final class DuplexSocket extends Socket {
     private void pump(long deadline, boolean closing) throws IOException {
         if (Thread.currentThread().isInterrupted())
             throw new InterruptedIOException("Duplex I/O interrupted");
-        if (System.nanoTime() >= Math.min(deadline, inputDeadline))
+        if (System.nanoTime() >= deadline)
             throw new SocketTimeoutException("Duplex I/O timed out");
         if (closed)
             throw new SocketException("Socket closed");

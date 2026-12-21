@@ -27,11 +27,11 @@ import java.io.InputStream;
 import java.util.ArrayDeque;
 
 /**
- * Collects complete envelope replies while channel writes make progress.
+ * Collects complete envelope or BDAT replies while channel writes make progress.
  * Only the sending thread calls this object, including its input callback.
- * Transport and subclass callbacks are deferred until a group is written.
+ * The transport invokes subclass callbacks outside the I/O pump.
  */
-final class SMTPEnvelopeExchange implements SocketFetcher.Connection.Input {
+final class SMTPReplyCollector implements SocketFetcher.Connection.Input {
     static final int MAX_COMMANDS = 32;
     static final int MAX_COMMAND_BYTES = 32 * 1024;
     private static final int MAX_REPLY_BYTES = 1024 * 1024;
@@ -49,10 +49,9 @@ final class SMTPEnvelopeExchange implements SocketFetcher.Connection.Input {
     private int replyBytes;
     private int queuedBytes;
 
-    SMTPEnvelopeExchange(SocketFetcher.Connection connection, InputStream input) {
+    SMTPReplyCollector(SocketFetcher.Connection connection, InputStream input) {
         this.connection = connection;
         this.input = input;
-        connection.setInputHandler(this);
     }
 
     void reserve(int count) {
@@ -60,6 +59,25 @@ final class SMTPEnvelopeExchange implements SocketFetcher.Connection.Input {
             throw new IllegalStateException("Invalid SMTP reply reservation");
         pending = count;
         connection.setInputHandler(this);
+    }
+
+    // Reserve one reply at a time because the message is streamed.
+    void reserveChunk() {
+        int count = outstanding();
+        if (count >= MAX_COMMANDS)
+            throw new IllegalStateException("Too many outstanding SMTP replies");
+        if (count == 0)
+            connection.setInputHandler(this);
+        pending++;
+    }
+
+    // A reply still counts against the window until the transport checks it.
+    int outstanding() {
+        return pending + queued();
+    }
+
+    int queued() {
+        return replies.size();
     }
 
     Reply take() throws IOException, InterruptedException {
@@ -100,7 +118,7 @@ final class SMTPEnvelopeExchange implements SocketFetcher.Connection.Input {
                     replyBytes++;
                     if (replyBytes > MAX_REPLY_BYTES ||
                             queuedBytes > MAX_QUEUED_REPLY_BYTES - replyBytes)
-                        throw new IOException("SMTP envelope reply limit exceeded");
+                        throw new IOException("SMTP reply limit exceeded");
                     line.write(buffer[i]);
                     if (buffer[i] == '\n')
                         completeLine();

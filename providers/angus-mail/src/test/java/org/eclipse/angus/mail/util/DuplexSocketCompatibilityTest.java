@@ -170,6 +170,21 @@ public class DuplexSocketCompatibilityTest {
     }
 
     @Test(timeout = 10000)
+    public void testReplyTimeoutDoesNotLimitWrites() throws Exception {
+        try (Connection connection = new Connection()) {
+            connection.socket.setSoTimeout(100);
+            connection.socket.setInputHandler(() -> { });
+            // A relay cannot acknowledge a BDAT chunk until it has all the bytes.
+            OutputStream out = connection.socket.getOutputStream();
+            out.write(1);
+            Thread.sleep(200);
+            out.write(2);
+            assertEquals(1, connection.peer.getInputStream().read());
+            assertEquals(2, connection.peer.getInputStream().read());
+        }
+    }
+
+    @Test(timeout = 10000)
     public void testReplyTimeoutStillClosesASilentPeer() throws Exception {
         try (Connection connection = new Connection()) {
             connection.socket.setSoTimeout(100);
