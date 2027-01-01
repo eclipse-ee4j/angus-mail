@@ -3268,14 +3268,37 @@ public class SMTPTransport extends Transport {
             if (logger.isLoggable(Level.FINE))
                 logger.fine("got response code " + ret +
                         ", with response: " + lastServerResponse);
-            String _lsr = lastServerResponse; // else rset will nuke it
-            int _lrc = lastReturnCode;
-            if (serverSocket != null)    // hasn't already been closed
-                issueCommand("RSET", -1);
-            lastServerResponse = _lsr;    // restore, for get
-            lastReturnCode = _lrc;
-            throw new SMTPSendFailedException(cmd, ret, lastServerResponse,
+            SMTPSendFailedException failure = new SMTPSendFailedException(
+                    cmd, ret, lastServerResponse,
                     exception, validSentAddr, validUnsentAddr, invalidAddr);
+            resetAfterSendFailure(failure);
+            throw failure;
+        }
+    }
+
+    /**
+     * Keep the original reply even if the server doesn't accept the reset.
+     */
+    private void resetAfterSendFailure(SMTPSendFailedException failure) {
+        if (serverSocket == null)
+            return;
+        int code = failure.getReturnCode();
+        // A server closing the connection can't process another command.
+        if (code > 0 && code != 421) {
+            try {
+                issueCommand("RSET", 250);
+                return;
+            } catch (MessagingException ex) {
+                failure.addSuppressed(ex);
+            } finally {
+                lastReturnCode = code;
+                lastServerResponse = failure.getMessage();
+            }
+        }
+        try {
+            closeConnection();
+        } catch (MessagingException ex) {
+            failure.addSuppressed(ex);
         }
     }
 
